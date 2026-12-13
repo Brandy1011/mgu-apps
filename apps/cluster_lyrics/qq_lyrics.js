@@ -1,7 +1,7 @@
 'use strict';
 /*
 * Synchronised lyrics from QQ Music, requested at runtime for the track
-* that is playing; the first source the engine asks, LRCLIB is the
+* that is playing; the first source the engine asks, Kugou is the
 * fallback. Search goes to c.y.qq.com (soso search_for_qq_cp), word-timed
 * QRC lyrics to u.y.qq.com (musicu GetPlayLyricInfo, crypt=1/qrc=1) and
 * plain line LRC (only when a matched song has no usable QRC) back to
@@ -11,7 +11,7 @@
 * Traditional->Simplified and punctuation normalisation; displayed
 * lyrics are converted to Simplified in engine.js) and, when both
 * lengths are known, the recording lengths agree within 10 s: a wrong
-* song's lyrics are worse than none, the engine then tries LRCLIB.
+* song's lyrics are worse than none, the engine then tries Kugou.
 *
 * QRC decryption: QQ's cipher is DES-shaped but deliberately
 * non-standard (S-boxes, key-byte bit order and one PC-2 indexing quirk
@@ -692,5 +692,5 @@ return job;
 }
 }
 
-module.exports = { QqLyrics, normalize, matchSongs, songOf, parseQrc, decryptQrcHex,
+module.exports = { QqLyrics, normalize, matchSongs, artistAliases, songOf, parseQrc, decryptQrcHex,
 extractQrcText, decodeQrcPayload, SEARCH_HOST, LYRIC_HOST, CACHE_MAX};

@@ -1,7 +1,7 @@
 'use strict';
 /*
  * Ties the parts together: asks Spotify what is playing, gets the lyrics for
- * it (QQ Music first, LRCLIB as the fallback when QQ has no usable match),
+ * it (QQ Music first, then NetEase, Kugou as the last fallback),
  * works out the line for the current position and decides whether the
  * instrument cluster may show it. No kit or HMI code here, so it runs in
  * unit tests as it does in the car.
@@ -37,7 +37,8 @@ class LyricsEngine {
     constructor(parts) {
         this.spotify = parts.spotify;
         this.lyrics = parts.lyrics;                 // primary source (QQ Music)
-        this.lyricsFallback = parts.lyricsFallback || null;   // LRCLIB
+        this.lyricsMid = parts.lyricsMid || null;   // NetEase
+        this.lyricsFallback = parts.lyricsFallback || null;   // Kugou
         this.kombi = parts.kombi;
         this.log = parts.log || console;
         this.now = parts.now || Date.now;
@@ -52,7 +53,7 @@ class LyricsEngine {
         this.errorCount = 0;
         this.lyricsFor = null;        // track key the lyrics belong to
         this.lyricsState = 'idle';    // idle | loading | synced | plain | instrumental | none | unreadable | error
-        this.lyricsSource = '';       // qq-qrc | qq-lrc | qq | lrclib | ''
+        this.lyricsSource = '';       // qq-* | netease-* | kugou-* | ''
         this.lines = [];
         this.timer = null;
         this.polling = false;
@@ -128,10 +129,11 @@ class LyricsEngine {
     _loadLyrics(track) {
         const key = this._key(track);
         this.lyricsFor = key; this.lyricsState = 'loading'; this.lines = []; this.lyricsSource = '';
-        // QQ first; LRCLIB only when QQ has nothing usable (no match, no
-        // lyrics, an unreadable script, or a failed request). The best
-        // non-synced answer seen wins when neither source can show lines.
-        let bestStatus = 'none', bestSource = '', primaryError = null;
+        // QQ -> NetEase -> Kugou: the next source is asked only when the
+        // previous has nothing usable (no match, no lyrics, an unreadable
+        // script, or a failed request). The best non-synced answer seen
+        // wins when no source can show lines.
+        let bestStatus = 'none', bestSource = '', lastError = null;
         const consider = (res, source) => {
             if (res.status === 'synced') {
                 const lines = displayable(res.lines);
@@ -157,34 +159,30 @@ class LyricsEngine {
             this.lyricsState = 'error';
             this.lyricsError = String(error && (error.message || error.code) || error);
         };
-        const tryFallback = () => {
+        const chain = [[this.lyrics, 'qq'], [this.lyricsMid, 'netease'],
+            [this.lyricsFallback, 'kugou']].filter(pair => pair[0]);
+        const attempt = index => {
             if (this.lyricsFor !== key) return;   // the song changed meanwhile
-            if (!this.lyricsFallback) {
-                if (primaryError && bestStatus === 'none') fail(primaryError);
+            if (index >= chain.length) {
+                if (lastError && bestStatus === 'none') fail(lastError);
                 else finish();
                 return;
             }
-            this.lyricsFallback.get(track).then(res => {
+            chain[index][0].get(track).then(res => {
                 if (this.lyricsFor !== key) return;
-                if (!consider(res, 'lrclib')) finish();
+                if (!consider(res, chain[index][1])) attempt(index + 1);
             }, error => {
-                if (bestStatus !== 'none') finish();
-                else fail(error);
+                lastError = error;
+                attempt(index + 1);
             });
         };
-        this.lyrics.get(track).then(res => {
-            if (this.lyricsFor !== key) return;
-            if (!consider(res, 'qq')) tryFallback();
-        }, error => {
-            primaryError = error;
-            tryFallback();
-        });
+        attempt(0);
     }
     reloadLyrics() {
         if (!this.track) return false;
-        if (this.lyrics.memory) this.lyrics.memory.delete(this._key(this.track));
-        if (this.lyricsFallback && this.lyricsFallback.memory)
-            this.lyricsFallback.memory.delete(this._key(this.track));
+        [this.lyrics, this.lyricsMid, this.lyricsFallback].forEach(source => {
+            if (source && source.memory) source.memory.delete(this._key(this.track));
+        });
         this._loadLyrics(this.track);
         return true;
     }

@@ -17,8 +17,9 @@ const font = require('./lyric_font.js');
 const lrc = require('./lrc.js');
 const { UplinkHttp } = require('./uplink_http.js');
 const { CarNowPlaying } = require('./car_nowplaying.js');
-const { Lyrics } = require('./lrclib.js');
 const { QqLyrics } = require('./qq_lyrics.js');
+const { NetEaseLyrics } = require('./netease_lyrics.js');
+const { KugouLyrics } = require('./kugou_lyrics.js');
 const { toSimplified } = require('./simplify.js');
 const { KombiLyrics, COLORS } = require('./kombi.js');
 const { LyricsEngine } = require('./engine.js');
@@ -27,7 +28,7 @@ const { BootControl } = require('./boot_control.js');
 
 const PAGES = ['NOW', 'SETUP', 'LOG'];
 const LYRICS_TEXT = { idle: '等待歌曲', loading: '加载中…', synced: '已同步',
-    plain: '只有未同步文本', instrumental: '纯音乐', none: '未找到歌词（QQ 音乐 / LRCLIB）',
+    plain: '只有未同步文本', instrumental: '纯音乐', none: '未找到歌词（QQ 音乐 / 网易云 / 酷狗）',
     unreadable: '含无法显示的文字', error: '加载失败' };
 const REASON_TEXT = { 'switched off': '已关闭', 'not signed in': '无播放信息', 'nothing playing': '未在播放',
     'paused': '已暂停', 'Spotify state too old': '播放信息过期', 'lyrics loading': '歌词加载中',
@@ -56,9 +57,10 @@ mgu.run({
         const http = new UplinkHttp(ctx.dataDir, log);
         const spotify = new CarNowPlaying(ctx.signals, log, () => { try { engine.kick(); } catch (e) {} });
         const lyrics = new QqLyrics(ctx.dataDir, http, log);
-        const lyricsFallback = new Lyrics(ctx.dataDir, http, log);
+        const lyricsMid = new NetEaseLyrics(ctx.dataDir, http, log);
+        const lyricsFallback = new KugouLyrics(ctx.dataDir, http, log);
         const kombi = new KombiLyrics(log, { trace: (m) => note('KOMBI ' + m) });
-        const engine = new LyricsEngine({ spotify, lyrics, lyricsFallback, kombi, log });
+        const engine = new LyricsEngine({ spotify, lyrics, lyricsMid, lyricsFallback, kombi, log });
         const car = new Car(ctx, ['speed'], { pollMs: 5000 });
         // Autostart: the process (and with it the KOMBI lyrics) runs without the app window.
         const background = new BackgroundStatus({ dir: ctx.dataDir, file: 'cluster-lyrics-background.json',
@@ -124,7 +126,7 @@ mgu.run({
                 if (r.ok) engine.kick();
             } else if (signOutArmedUntil > Date.now()) {
                 spotify.signOut();
-                const removed = lyrics.clearCache() + lyricsFallback.clearCache();
+                const removed = lyrics.clearCache() + lyricsMid.clearCache() + lyricsFallback.clearCache();
                 signOutArmedUntil = 0;
                 notice = '已清除 ' + removed + ' 条缓存歌词。';
                 note('signed out; cache cleared');
@@ -256,7 +258,7 @@ mgu.run({
             const sign = spotify.signedIn() ? '已收到车机播放信息' : '暂无播放信息（播放歌曲后自动获取）';
             cv.text('2  播放信息：' + sign, 48, 172, 23, spotify.signedIn() ? ok : t.warn, { literal: true });
             cv.text('来自车机/CarPlay，不用登录、不用 Premium。', 80, 202, 18, t.dim, { literal: true });
-            cv.text('3  歌词源：QQ 音乐优先，LRCLIB 兜底（不是每首都有）。', 48, 256, 23, t.text, { literal: true });
+            cv.text('3  歌词源：QQ 音乐优先，网易云其次，酷狗兜底（不是每首都有）。', 48, 256, 23, t.text, { literal: true });
             const cluster = !settings.get('kombiOn') ? '已关闭（点“仪表歌词”按钮打开）' : !k.ready ? '仪表渲染未连接' :
                 !k.supported ? '地图窗口 ' + JSON.stringify(k.mapSize) + ' 不支持' : '渲染就绪，地图窗口 ' + (k.map.state || '空闲');
             cv.text('4  仪表：' + cluster, 48, 312, 23, settings.get('kombiOn') && k.supported ? ok : t.text, { literal: true });

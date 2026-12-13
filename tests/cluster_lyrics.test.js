@@ -1,5 +1,5 @@
 'use strict';
-// Cluster Lyrics: offline tests with a fake uplink, fake Spotify/LRCLIB answers
+// Cluster Lyrics: offline tests with a fake uplink, fake Spotify/Kugou answers
 // and a fake cluster renderer. All lyric lines here are invented test text.
 const assert = require('assert');
 const fs = require('fs');
@@ -13,6 +13,9 @@ const { Spotify, positionAt, validImport, IMPORT_NAME } = require(path.join(APP,
 const { Lyrics, plainTitle } = require(path.join(APP, 'lrclib.js'));
 const { QqLyrics, normalize, matchSongs, parseQrc, decryptQrcHex, extractQrcText } =
     require(path.join(APP, 'qq_lyrics.js'));
+const { NetEaseLyrics, eapiParams, parseYrc } = require(path.join(APP, 'netease_lyrics.js'));
+const { KugouLyrics, decryptKrc, parseKrc } = require(path.join(APP, 'kugou_lyrics.js'));
+const zlib = require('zlib');
 const K = require(path.join(APP, 'kombi.js'));
 const { LyricsEngine, displayable } = require(path.join(APP, 'engine.js'));
 const { BootControl } = require(path.join(APP, 'boot_control.js'));
@@ -113,7 +116,7 @@ async function testUplink() {
     assert.strictEqual(resolves, 1, 'DNS answer cached');
     // A forged private answer for an allowed name is refused.
     dnsAnswer = '192.168.0.10';
-    await rejects(http.request({ host: 'lrclib.net', path: '/api/get' }), 'DNS');
+    await rejects(http.request({ host: 'krcs.kugou.com', path: '/search' }), 'DNS');
     assert.strictEqual(calls.length, 2);
     // The QQ Music hosts are whitelisted; lookalikes are not.
     dnsAnswer = '35.186.224.24';
@@ -121,6 +124,11 @@ async function testUplink() {
     assert.strictEqual((await http.request({ method: 'POST', host: 'u.y.qq.com', path: '/cgi-bin/musicu.fcg', body: '{}' })).status, 200);
     await rejects(http.request({ host: 'shc.y.qq.com', path: '/' }), 'HOST_FORBIDDEN');
     await rejects(http.request({ host: 'u.y.qq.com.evil.example', path: '/' }), 'HOST_FORBIDDEN');
+    // NetEase / Kugou hosts are whitelisted; LRCLIB no longer is.
+    for (const host of ['interface.music.163.com', 'music.163.com', 'krcs.kugou.com', 'lyrics.kugou.com'])
+        assert.strictEqual((await http.request({ host, path: '/' })).status, 200, host);
+    await rejects(http.request({ host: 'lrclib.net', path: '/api/get' }), 'HOST_FORBIDDEN');
+    await rejects(http.request({ host: 'krcs.kugou.com.evil.example', path: '/' }), 'HOST_FORBIDDEN');
 }
 
 /* ---------- Spotify ---------- */
@@ -379,10 +387,128 @@ async function testQq() {
     assert.strictEqual(b.source, 'qq-lrc');
     assert.strictEqual(b.lines[0].text, 'Line only fallback');
 
-    // Nothing matches both title and artist: none, so LRCLIB gets its turn.
+    // Nothing matches both title and artist: none, so NetEase gets its turn.
     const c = await new QqLyrics(tmp(), http, quiet, { sleep: () => Promise.resolve() })
         .get(Object.assign({}, track, { id: 'qqTestTrack002', artist: '浅影阿', artists: ['浅影阿'] }));
     assert.strictEqual(c.status, 'none');
+}
+
+
+/* ---------- NetEase ---------- */
+async function testNetEase() {
+    // eapi params: deterministic AES-128-ECB hex for a fixed object.
+    const params = eapiParams('/api/cloudsearch/pc', { s: 'x', type: 1, limit: 10, offset: 0, total: true });
+    assert.ok(/^[0-9A-F]+$/.test(params) && params.length % 32 === 0, 'eapi params hex blocks');
+    assert.strictEqual(params, eapiParams('/api/cloudsearch/pc', { total: true, offset: 0, limit: 10, type: 1, s: 'x' }),
+        'key order does not matter');
+
+    const yrc = '{"t":0,"c":[{"tx":"作词"}]}\n[5000,2000](5000,500,0)Test(5500,500,0) line(6000,1000,0) one\n[10000,2000](10000,1000,0)Second(11000,1000,0) line';
+    const lines = parseYrc(yrc);
+    assert.deepStrictEqual(lines.map(l => [l.t, l.text]), [[5000, 'Test line one'], [10000, 'Second line']]);
+    assert.deepStrictEqual(lines[0].words.map(w => [w.t, w.d, w.text]),
+        [[5000, 500, 'Test'], [5500, 500, ' line'], [6000, 1000, ' one']], 'absolute word ms kept');
+
+    const track = { id: 'neteaseTest001', title: '蘭亭序', artist: '周杰倫', artists: ['周杰倫'], durationMs: 253000 };
+    let mode = 'yrc';
+    const http = fakeHttp(o => {
+        if (o.host === 'interface.music.163.com' && o.path === '/eapi/cloudsearch/pc') {
+            assert.strictEqual(o.method, 'POST');
+            assert.ok(o.body.indexOf('params=') === 0, o.body);
+            return { status: 200, headers: {}, body: JSON.stringify({ code: 200, result: { songs: [
+                { name: '兰亭序', id: 111, ar: [{ name: '别人' }], dt: 253000 },
+                { name: '兰亭序', id: 222, ar: [{ name: '周杰伦' }], dt: 252000 },
+            ] } }) };
+        }
+        if (o.host === 'interface.music.163.com' && o.path === '/eapi/song/lyric/v1') {
+            if (mode === 'yrc')
+                return { status: 200, headers: {}, body: JSON.stringify({ code: 200, yrc: { lyric: yrc } }) };
+            return { status: 200, headers: {}, body: JSON.stringify({ code: 200 }) };
+        }
+        if (o.host === 'music.163.com' && o.path.indexOf('/api/song/lyric?') === 0) {
+            assert.ok(o.path.indexOf('id=222') >= 0, o.path);
+            return { status: 200, headers: {}, body: JSON.stringify({ code: 200,
+                lrc: { lyric: '[00:05.00]Line only fallback\n[00:10.00]Second line' } }) };
+        }
+        assert.fail('unexpected NetEase request ' + o.host + ' ' + o.path);
+    });
+    const dir = tmp();
+    const ne = new NetEaseLyrics(dir, http, quiet, { sleep: () => Promise.resolve() });
+    const a = await ne.get(track);
+    assert.strictEqual(a.source, 'netease-yrc');
+    assert.strictEqual(a.lines.length, 2);
+    const calls = http.calls.length;
+    await ne.get(track);
+    assert.strictEqual(http.calls.length, calls, 'memory cache');
+    assert.strictEqual(new NetEaseLyrics(dir, http, quiet).clearCache(), 1);
+
+    mode = 'lrc';
+    const b = await new NetEaseLyrics(tmp(), http, quiet, { sleep: () => Promise.resolve() }).get(track);
+    assert.strictEqual(b.source, 'netease-lrc');
+    assert.strictEqual(b.lines[0].text, 'Line only fallback');
+
+    const c = await new NetEaseLyrics(tmp(), http, quiet, { sleep: () => Promise.resolve() })
+        .get(Object.assign({}, track, { id: 'neteaseTest002', artist: '浅影阿', artists: ['浅影阿'] }));
+    assert.strictEqual(c.status, 'none', 'title-only match is rejected');
+}
+
+/* ---------- Kugou ---------- */
+function krcPayload(text) {
+    const key = Buffer.from([0x40, 0x47, 0x61, 0x77, 0x5E, 0x32, 0x74, 0x47,
+        0x51, 0x36, 0x31, 0x2D, 0xCE, 0xD2, 0x6E, 0x69]);
+    const cipher = zlib.deflateSync(Buffer.from(text, 'utf8'));
+    const out = Buffer.alloc(cipher.length + 4);
+    out.write('krc1', 0, 'utf8');
+    for (let i = 0; i < cipher.length; i++) out[i + 4] = cipher[i] ^ key[i % key.length];
+    return out;
+}
+async function testKugou() {
+    const krc = '[ti:Test]\n[5000,2000]<0,500,0>Test<500,500,0> line<1000,1000,0> one\n[10000,2000]<0,1000,0>Second<1000,1000,0> line';
+    assert.strictEqual(decryptKrc(krcPayload(krc)), krc);
+    assert.strictEqual(decryptKrc(Buffer.from('nope1234')), null);
+    const lines = parseKrc(krc);
+    assert.deepStrictEqual(lines.map(l => [l.t, l.text]), [[5000, 'Test line one'], [10000, 'Second line']]);
+    assert.deepStrictEqual(lines[0].words.map(w => [w.t, w.d, w.text]),
+        [[5000, 500, 'Test'], [5500, 500, ' line'], [6000, 1000, ' one']], 'relative offsets made absolute');
+
+    const track = { id: 'kugouTest00001', title: '蘭亭序', artist: '周杰倫', artists: ['周杰倫'], durationMs: 253000 };
+    let mode = 'krc';
+    const http = fakeHttp(o => {
+        if (o.host === 'krcs.kugou.com' && o.path.indexOf('/search?') === 0) {
+            assert.ok(decodeURIComponent(o.path).indexOf(' - 蘭亭序') >= 0 || decodeURIComponent(o.path).indexOf('keyword=蘭亭序') >= 0, o.path);
+            return { status: 200, headers: {}, body: JSON.stringify({ status: 200, candidates: [
+                { id: '11', accesskey: 'keyWrong', song: '兰亭序', singer: '别人', duration: 253000 },
+                { id: '22', accesskey: 'keyRight', song: '兰亭序', singer: '周杰伦', duration: 252 },
+            ] }) };
+        }
+        if (o.host === 'lyrics.kugou.com' && o.path.indexOf('/download?') === 0) {
+            assert.ok(o.path.indexOf('id=22') >= 0 && o.path.indexOf('accesskey=keyRight') >= 0, o.path);
+            if (o.path.indexOf('fmt=krc') >= 0 && mode === 'krc')
+                return { status: 200, headers: {}, body: JSON.stringify({ status: 200,
+                    content: krcPayload(krc).toString('base64') }) };
+            if (o.path.indexOf('fmt=lrc') >= 0)
+                return { status: 200, headers: {}, body: JSON.stringify({ status: 200,
+                    content: Buffer.from('[00:05.00]Line only fallback\n[00:10.00]Second line', 'utf8').toString('base64') }) };
+            return { status: 200, headers: {}, body: JSON.stringify({ status: 200, content: '' }) };
+        }
+        assert.fail('unexpected Kugou request ' + o.host + ' ' + o.path);
+    });
+    const dir = tmp();
+    const kg = new KugouLyrics(dir, http, quiet);
+    const a = await kg.get(track);
+    assert.strictEqual(a.source, 'kugou-krc');
+    assert.strictEqual(a.lines.length, 2);
+    const calls = http.calls.length;
+    await kg.get(track);
+    assert.strictEqual(http.calls.length, calls, 'memory cache');
+    assert.strictEqual(new KugouLyrics(dir, http, quiet).clearCache(), 1);
+
+    mode = 'lrc';
+    const b = await new KugouLyrics(tmp(), http, quiet).get(track);
+    assert.strictEqual(b.source, 'kugou-lrc');
+
+    const c = await new KugouLyrics(tmp(), http, quiet)
+        .get(Object.assign({}, track, { id: 'kugouTest00002', artist: '浅影阿', artists: ['浅影阿'] }));
+    assert.strictEqual(c.status, 'none', 'title-only match is rejected');
 }
 
 /* ---------- KOMBI layers ---------- */
@@ -822,23 +948,23 @@ async function testEngine() {
     assert.deepStrictEqual(last(), ['release', 'switched off']);
 }
 
-/* ---------- engine: QQ first, LRCLIB fallback ---------- */
+/* ---------- engine: QQ -> NetEase -> Kugou chain ---------- */
 async function testEngineFallback() {
     const kombi = { show() {}, hide() {}, release() {} };
     const spotify = { state: 'ready', signedIn: () => true, nowPlaying: () => Promise.resolve({ kind: 'idle' }) };
     const track = { id: 'fallbackTrack1', title: 'Test Song', artist: 'Test Artist', durationMs: 60000 };
     const synced = text => ({ status: 'synced', lines: lrc.parse('[00:05.00]' + text) });
-    function engineWith(primary, fallback) {
-        const e = new LyricsEngine({ spotify, lyrics: primary, lyricsFallback: fallback, kombi, log: quiet });
+    function engineWith(primary, fallback, mid) {
+        const e = new LyricsEngine({ spotify, lyrics: primary, lyricsMid: mid, lyricsFallback: fallback, kombi, log: quiet });
         e.track = track;
         return e;
     }
     const source = answer => ({ memory: new Map(), calls: 0,
         get() { this.calls++; return answer instanceof Error ? Promise.reject(answer) : Promise.resolve(answer); } });
 
-    // QQ hit: LRCLIB is not asked.
+    // QQ hit: NetEase/Kugou are not asked.
     let primary = source(Object.assign(synced('From QQ'), { source: 'qq-qrc' }));
-    let fallback = source(synced('From LRCLIB'));
+    let fallback = source(synced('From Kugou'));
     let engine = engineWith(primary, fallback);
     engine._loadLyrics(track);
     await flush();
@@ -847,16 +973,16 @@ async function testEngineFallback() {
     assert.strictEqual(engine.lyricsSource, 'qq-qrc');
     assert.strictEqual(fallback.calls, 0);
 
-    // QQ has no match: LRCLIB answers.
+    // QQ has no match: Kugou answers.
     primary = source({ status: 'none', lines: [], source: 'qq' });
-    fallback = source(synced('From LRCLIB'));
+    fallback = source(synced('From Kugou'));
     engine = engineWith(primary, fallback);
     engine._loadLyrics(track);
     await flush();
-    assert.strictEqual(engine.lines[0].text, 'From LRCLIB');
-    assert.strictEqual(engine.lyricsSource, 'lrclib');
+    assert.strictEqual(engine.lines[0].text, 'From Kugou');
+    assert.strictEqual(engine.lyricsSource, 'kugou');
 
-    // QQ lyrics in a script the font cannot draw: a readable LRCLIB text wins.
+    // QQ lyrics in a script the font cannot draw: a readable Kugou text wins.
     primary = source({ status: 'synced', source: 'qq-qrc', lines: [{ t: 5000, text: '한국어 가사' }] });
     fallback = source(synced('Readable fallback'));
     engine = engineWith(primary, fallback);
@@ -874,9 +1000,9 @@ async function testEngineFallback() {
     assert.strictEqual(engine.lyricsState, 'unreadable');
     assert.strictEqual(engine.lyricsSource, 'qq-qrc');
 
-    // QQ request fails: LRCLIB still gets its turn; both failing is an error.
+    // QQ request fails: Kugou still gets its turn; all failing is an error.
     primary = source(Object.assign(new Error('QQ HTTP 503'), { code: 'HTTP' }));
-    fallback = source(synced('From LRCLIB'));
+    fallback = source(synced('From Kugou'));
     engine = engineWith(primary, fallback);
     engine._loadLyrics(track);
     await flush();
@@ -887,6 +1013,33 @@ async function testEngineFallback() {
     engine._loadLyrics(track);
     await flush();
     assert.strictEqual(engine.lyricsState, 'error');
+
+    // Chain order QQ -> NetEase -> Kugou: NetEase wins over Kugou, and
+    // Kugou is only asked when NetEase also has nothing usable.
+    primary = source({ status: 'none', lines: [], source: 'qq' });
+    let mid = source(Object.assign(synced('From NetEase'), { source: 'netease-yrc' }));
+    fallback = source(Object.assign(synced('From Kugou'), { source: 'kugou-krc' }));
+    engine = engineWith(primary, fallback, mid);
+    engine._loadLyrics(track);
+    await flush();
+    assert.strictEqual(engine.lines[0].text, 'From NetEase');
+    assert.strictEqual(engine.lyricsSource, 'netease-yrc');
+    assert.strictEqual(fallback.calls, 0, 'Kugou not asked after NetEase hit');
+
+    mid = source({ status: 'none', lines: [], source: 'netease' });
+    engine = engineWith(primary, fallback, mid);
+    engine._loadLyrics(track);
+    await flush();
+    assert.strictEqual(engine.lines[0].text, 'From Kugou');
+    assert.strictEqual(fallback.calls, 1);
+
+    // NetEase request fails: Kugou still gets its turn.
+    mid = source(Object.assign(new Error('NetEase HTTP 503'), { code: 'HTTP' }));
+    engine = engineWith(primary, fallback, mid);
+    engine._loadLyrics(track);
+    await flush();
+    assert.strictEqual(engine.lyricsState, 'synced');
+    assert.strictEqual(engine.lines[0].text, 'From Kugou');
 
     // Reload clears both sources' memory.
     primary = source({ status: 'none', lines: [] });
@@ -972,6 +1125,8 @@ function testManifest() {
     await testSpotify();
     await testLrclib();
     await testQq();
+    await testNetEase();
+    await testKugou();
     testKombi();
     await testKombiWire(false);
     await testKombiWire(true);

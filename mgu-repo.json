@@ -273,7 +273,7 @@
       "id": "cluster_lyrics",
       "kind": "app",
       "title": "仪表歌词",
-      "version": "0.1.506",
+      "version": "0.1.507",
       "path": "apps/cluster_lyrics",
       "mguHmi": [
         "ID7"
