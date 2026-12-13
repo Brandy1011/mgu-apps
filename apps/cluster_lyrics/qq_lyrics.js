@@ -8,7 +8,8 @@
 * c.y.qq.com. Nothing is uploaded except the track's title and artist.
 *
 * A result is only accepted when BOTH title and artist match (after
-* Traditional->Simplified and punctuation normalisation) and, when both
+* Traditional->Simplified and punctuation normalisation; displayed
+* lyrics are converted to Simplified in engine.js) and, when both
 * lengths are known, the recording lengths agree within 10 s: a wrong
 * song's lyrics are worse than none, the engine then tries LRCLIB.
 *
@@ -30,6 +31,7 @@ const path = require('path');
 const zlib = require('zlib');
 const lrc = require('./lrc.js');
 const { plainTitle} = require('./lrclib.js');
+const { toSimplified } = require('./simplify.js');
 
 const SEARCH_HOST = 'c.y.qq.com';
 const LYRIC_HOST = 'u.y.qq.com';
@@ -52,34 +54,14 @@ return Object.keys(fields).filter(k => fields[k]!== '' && fields[k]!= null)
 .map(k => encodeURIComponent(k) + '=' + encodeURIComponent(fields[k])).join('&');
 }
 
-/* ---------- Traditional -> Simplified, for matching only ----------
-* A compact table of common characters (titles/artists), stored as
-* trad/simp pairs. It only normalises both sides of a comparison; the
-* lyrics themselves are shown exactly as QQ returns them. */
-const TRAD_SIMP_PAIRS =
-    '愛爱戀恋夢梦淚泪傷伤靈灵憶忆懷怀遺遗記记寫写詩诗樂乐聲声韻韵節节彈弹響响鳴鸣詠咏頌颂麗丽艷艳紅红綠绿藍蓝黃黄銀银銅铜鐵铁鋼钢寶宝貝贝貴贵賤贱貧贫榮荣華华燦灿爛烂' +
-    '輝辉燈灯燭烛煙烟霧雾雲云風风凍冻涼凉熱热溫温歲岁晝昼曉晓遲迟長长遠远淺浅寬宽廣广闊阔狹狭滿满虛虚實实偽伪誠诚謊谎話话語语詞词書书畫画圖图劇剧戲戏員员導导領领隊队' +
-    '團团體体會会國国鄉乡鎮镇島岛嶼屿橋桥門门戶户牆墙樓楼閣阁臺台宮宫廟庙銘铭傑杰倫伦蘭兰劉刘張张陳陈楊杨吳吴孫孙鄭郑謝谢韓韩馮冯蕭萧鄧邓許许呂吕蘇苏盧卢蔣蒋賈贾葉叶' +
-    '閻阎餘余鍾钟譚谭鄒邹陸陆顧顾錢钱湯汤賀贺賴赖龔龚龐庞魯鲁韋韦畢毕聶聂叢丛齊齐莊庄塗涂關关費费紀纪歐欧項项陽阳衛卫鮑鲍寧宁這这們们為为與与無无萬万億亿個个來来時时' +
-    '還还過过進进運运達达選选適适邊边連连郵邮鄰邻釋释裡里麼么開开閉闭問问聞闻間间閱阅闆板闖闯鬥斗鬧闹鬱郁魚鱼鳥鸟鴨鸭鵝鹅鷹鹰鶴鹤鳳凤龍龙龜龟馬马驅驱駛驶騎骑騰腾驚惊' +
-    '驗验髮发鬚须鬢鬓見见觀观親亲覺觉覽览觸触認认識识證证評评試试該该詳详誇夸誌志誕诞誘诱誦诵說说誰谁課课調调談谈請请諒谅論论諸诸諾诺謀谋謂谓謠谣謙谦講讲謹谨譜谱譯译' +
-    '議议護护譽誉讀读變变讓让讚赞負负財财貢贡貨货販贩貪贪貫贯責责貯贮貸贷貿贸貼贴賄贿資资賊贼賓宾賜赐賞赏賠赔賢贤賣卖賦赋質质賬账賭赌賺赚賽赛贈赠贍赡贏赢車车軌轨軍军' +
-    '軒轩軟软軸轴較较載载輔辅輕轻輛辆輩辈輪轮輯辑輸输轄辖轎轿違违遼辽邁迈遷迁閃闪閏闰閑闲閘闸閥阀閨闺閩闽閾阈闌阑闕阙陰阴陣阵階阶際际隨随險险隱隐隸隶難难電电靜静頁页' +
-    '頂顶頃顷順顺須须預预頑顽頒颁頓顿頗颇頸颈頹颓頻频題题額额顏颜願愿顛颠類类顯显飛飞飯饭飲饮飾饰飽饱飼饲餅饼餓饿館馆餾馏饅馒馭驭馳驰駁驳駐驻駝驼駕驾駿骏騁骋騷骚騙骗' +
-    '騾骡驕骄驛驿驢驴驥骥驪骊鮮鲜鯨鲸鯉鲤鯊鲨鯽鲫鰻鳗鱸鲈鱷鳄鱗鳞鴿鸽鴻鸿鵑鹃鵬鹏鷗鸥鸚鹦鸞鸾點点黨党黴霉齋斋齒齿齡龄絃弦著着乾干曆历鐘钟麵面後后蘋苹薑姜蔔卜閔闵';;
-const TRAD_SIMP = Object.create(null);
-for (let i = 0; i + 1 < TRAD_SIMP_PAIRS.length; i += 2)
-TRAD_SIMP[TRAD_SIMP_PAIRS[i]] = TRAD_SIMP_PAIRS[i + 1];
-
 /** Lowercase, Traditional->Simplified, full-width folded, punctuation and spaces dropped. */
 function normalize(text) {
 let out = '';
-const s = String(text || '');
+const s = toSimplified(String(text || ''));
 for (let i = 0; i < s.length; i++) {
 let ch = s[i];
 const code = s.charCodeAt(i);
 if (code >= 0xFF01 && code <= 0xFF5E) ch = String.fromCharCode(code - 0xFEE0);
-if (TRAD_SIMP[ch]) ch = TRAD_SIMP[ch];
 out += ch;
 }
 return out.toLowerCase().replace(/[\s\-_·・.,，。:：;；!！?？'"“”‘’()（）\[\]\/\\|&＆+＋~～*＊]/g, '');

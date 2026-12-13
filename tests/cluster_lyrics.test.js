@@ -63,8 +63,11 @@ function testFont() {
     assert.ok(s.readable && s.missing === 0);
     assert.ok(font.supported('日本語').readable);   // kanji now in the CJK atlas
     assert.ok(font.supported('牡丹亭浅影阿').readable);
-    assert.strictEqual(font.supported('瀟灑飄渺煙雨朦朧鑰匙鎖鏈鏽蝕').missing, 0); // GB2312 level-2 + Big5 traditional
-    assert.strictEqual(font.supported('繁體字裡麼這們').missing, 0);
+    // Simplified atlas: GB2312 level-1+2 + 通用规范汉字表 extension.
+    // Traditional glyphs are not baked; display text is converted first.
+    assert.strictEqual(font.supported('潇洒飘渺烟雨朦胧钥匙锁链锈蚀').missing, 0);
+    assert.strictEqual(font.supported('喆堃玥犇骉').missing, 0); // simplified extension / name chars
+    assert.ok(font.supported('說們選還').missing > 0); // traditional not in atlas
     assert.ok(font.supported('Привет').readable);
     assert.ok(font.measure('bold', 'WW', 56) > font.measure('bold', 'ii', 56));
     assert.ok(Math.abs(font.measure('bold', 'Test', 28) * 2 - font.measure('bold', 'Test', 56)) < 0.001);
@@ -646,6 +649,13 @@ async function flush() { for (let i = 0; i < 6; i++) await Promise.resolve(); }
 async function testEngine() {
     assert.strictEqual(displayable([{ t: 0, text: '한국어' }, { t: 1, text: '노래' }]), null); // Hangul not in atlas
     assert.strictEqual(displayable([{ t: 0, text: 'ok' }, { t: 1, text: '' }]).length, 2);
+    // Traditional lyrics are shown Simplified (QQ/LRCLIB often return Traditional)
+    const trad = displayable([{ t: 0, text: '你說我們星座不配好像不適合' },
+        { t: 1, text: '你是選擇相信上帝還是相信我',
+          words: [{ t: 1000, d: 200, text: '選擇' }] }]);
+    assert.strictEqual(trad[0].text, '你说我们星座不配好像不适合');
+    assert.strictEqual(trad[1].text, '你是选择相信上帝还是相信我');
+    assert.strictEqual(trad[1].words[0].text, '选择');
 
     let now = 1000000;
     const timers = [];

@@ -9,6 +9,7 @@
 const lrc = require('./lrc.js');
 const font = require('./lyric_font.js');
 const { positionAt } = require('./spotify.js');
+const { toSimplified } = require('./simplify.js');
 
 const POLL_PLAYING_MS = 4000, POLL_IDLE_MS = 8000, POLL_NO_UPLINK_MS = 10000;
 const STALE_MS = 20000, PAUSE_HIDE_MS = 5000;
@@ -21,11 +22,12 @@ function displayable(lines) {
     const out = lines.map(line => {
         if (!line.text) return { t: line.t, text: '' };
         withText++;
-        const s = font.supported(line.text);
+        const s = font.supported(toSimplified(line.text));
         if (s.readable) readable++;
         const out = { t: line.t, text: s.readable ? s.text : '' };
         // Word timings (QQ QRC) ride along for a later karaoke view.
-        if (s.readable && Array.isArray(line.words) && line.words.length) out.words = line.words;
+        if (s.readable && Array.isArray(line.words) && line.words.length)
+            out.words = line.words.map(w => Object.assign({}, w, { text: toSimplified(w.text) }));
         return out;
     });
     return withText && readable / withText >= READABLE_SHARE ? out : null;
@@ -253,7 +255,8 @@ class LyricsEngine {
         }
         const f = this.frame();
         if (!f) { this.kombi.hide('no frame'); return; }
-        this.kombi.show({ title: font.supported(this.track.title).text, artist: font.supported(this.track.artist).text,
+        this.kombi.show({ title: font.supported(toSimplified(this.track.title)).text,
+            artist: font.supported(toSimplified(this.track.artist)).text,
             current: f.current, next: f.next, gap: f.gap });
     }
 }

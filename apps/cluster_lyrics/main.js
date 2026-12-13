@@ -19,6 +19,7 @@ const { UplinkHttp } = require('./uplink_http.js');
 const { CarNowPlaying } = require('./car_nowplaying.js');
 const { Lyrics } = require('./lrclib.js');
 const { QqLyrics } = require('./qq_lyrics.js');
+const { toSimplified } = require('./simplify.js');
 const { KombiLyrics, COLORS } = require('./kombi.js');
 const { LyricsEngine } = require('./engine.js');
 const { BackgroundStatus } = require('./background_status.js');
@@ -193,7 +194,7 @@ mgu.run({
             } else {
                 // Song text needs umlauts and accents, which the kit's fonts do not have: it is drawn
                 // with this app's own font into two pixel images that change only when the text does.
-                const title = font.supported(track.title).text, artist = font.supported(track.artist).text;
+                const title = font.supported(toSimplified(track.title)).text, artist = font.supported(toSimplified(track.artist)).text;
                 pixelText(IMG_HEAD, title + '\n' + artist + '\n' + t.bg, HEAD_W, HEAD_H, t.bg, (s) => {
                     const head = lrc.fit(title, HEAD_W - 8, 1, [34, 30, 26], measureBold);
                     const sub = lrc.fit(artist, HEAD_W - 8, 1, [24], measureRegular);
