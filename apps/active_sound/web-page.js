@@ -76,35 +76,35 @@ input[type=range]{width:100%;accent-color:#e1001a;height:34px}
 `;
 
 function page(cfg) {
-    return `<!doctype html><html lang="en"><head><meta charset="utf-8">
+    return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#05070b"><title>Active Sound</title><style>${CSS}</style></head><body><main>
 <header><h1><b style="background:#81c4ff"></b><b style="background:#16588e"></b><b style="background:#e7222e"></b> ACTIVE SOUND</h1><span id="chip" class="chip">-</span></header>
 <div class="card"><canvas id="tach" width="1040" height="520"></canvas></div>
 <div class="card">
-  <button id="audio" class="big">TAP TO START SOUND</button>
+  <button id="audio" class="big">点按开启声浪</button>
   <p class="note" id="hint">${cfg.mode === 'demo'
-        ? 'Demo with a simulated car (gears, weight, air resistance). Press the pedal (higher = more throttle), brake, or switch on auto drive.'
-        : 'The phone makes the sound. With CarPlay or Bluetooth audio connected it plays through the car speakers. Keep this page open.'}</p>
+        ? '演示模式：模拟车辆（挡位、重量、空气阻力）。踩下踏板（按得越高油门越大）、刹车，或开启自动驾驶。'
+        : '声浪由手机生成。连接 CarPlay 或蓝牙音频后，将通过车载扬声器播放。请保持此页面开启。'}</p>
 </div>
 ${cfg.mode === 'demo' ? `<div class="card"><div class="row" style="align-items:stretch">
-  <button id="brake" class="big off gas" style="flex:0 0 32%">BRAKE</button>
-  <div id="pedal" class="pedal"><div id="pedalfill"></div><span>GAS<br><small>press higher = more throttle</small></span></div></div>
-<div class="row" style="margin-top:10px"><button id="auto" class="big off">AUTO DRIVE: OFF</button></div></div>` : `<div class="card"><div class="row">
-  <button id="power" class="big off">CAR SOUND: OFF</button></div><p class="note" id="carline">Connecting to the car...</p></div>`}
-<div class="card"><div class="lbl">VOLUME <span id="volv"></span></div><input id="vol" type="range" min="0" max="100" step="5" value="50">
-  <div class="lbl" style="margin-top:12px">CHARACTER</div>
-  <div class="row"><button id="chr-subtle" class="small">Subtle (factory ASD)</button><button id="chr-detailed" class="small">Detailed</button></div>
-  <p class="note">Subtle: only the low engine orders, quiet when cruising, stronger with load - meant to sit underneath, not to be noticed.</p>
-  <div class="row" style="margin-top:6px"><button id="mix" class="small">Mix with music: ON</button></div>
-  <p class="note">On: music from Spotify &amp; co. keeps playing (iPhone silent switch mutes the engine sound). Off: the engine sound pauses other audio.</p>
-  <div class="lbl" style="margin-top:12px">PLAYS THROUGH</div>
-  <div class="row"><button id="spk-small" class="small">Phone speaker</button><button id="spk-full" class="small">Car / headphones</button></div>
-  <p class="note">Phone speakers cannot play the deep firing pulses; this mode plays their overtones instead so it does not rattle.</p></div>
-<div class="card"><div class="lbl">ENGINE</div><div class="grid" id="engines"></div></div>
-<div class="card"><div class="lbl">TUNE <span id="tunename"></span></div><div id="tune"></div>
-  <button id="tunereset" class="small">Reset this sound</button></div>
-<p class="note">Original synthesized sounds, no recordings. Keep the volume moderate: warning and navigation sounds must stay audible.</p>
+  <button id="brake" class="big off gas" style="flex:0 0 32%">刹车</button>
+  <div id="pedal" class="pedal"><div id="pedalfill"></div><span>油门<br><small>按得越高，油门越大</small></span></div></div>
+<div class="row" style="margin-top:10px"><button id="auto" class="big off">自动驾驶：关</button></div></div>` : `<div class="card"><div class="row">
+  <button id="power" class="big off">车载声浪：关</button></div><p class="note" id="carline">正在连接车辆…</p></div>`}
+<div class="card"><div class="lbl">音量 <span id="volv"></span></div><input id="vol" type="range" min="0" max="100" step="5" value="50">
+  <div class="lbl" style="margin-top:12px">声浪风格</div>
+  <div class="row"><button id="chr-subtle" class="small">柔和（原厂 ASD）</button><button id="chr-detailed" class="small">细腻</button></div>
+  <p class="note">柔和：仅低阶发动机谐波，巡航时安静、负荷大时增强——意在垫底，不引人注意。</p>
+  <div class="row" style="margin-top:6px"><button id="mix" class="small">与音乐混音：开</button></div>
+  <p class="note">开：Spotify 等音乐继续播放（iPhone 静音开关会让声浪静音）。关：声浪会暂停其他音频。</p>
+  <div class="lbl" style="margin-top:12px">播放设备</div>
+  <div class="row"><button id="spk-small" class="small">手机扬声器</button><button id="spk-full" class="small">车载 / 耳机</button></div>
+  <p class="note">手机扬声器无法播放深沉的点火脉冲；此模式改为播放其泛音，避免破音震响。</p></div>
+<div class="card"><div class="lbl">发动机</div><div class="grid" id="engines"></div></div>
+<div class="card"><div class="lbl">调校 <span id="tunename"></span></div><div id="tune"></div>
+  <button id="tunereset" class="small">重置此声浪调校</button></div>
+<p class="note">原创合成声浪，非录音。请保持适中音量：警告音与导航提示必须能听见。</p>
 </main>
 <script>${source('engines.js')}</script>
 <script>${source('synth.js')}</script>
@@ -142,13 +142,13 @@ function startAudio() {
     if (ctx) { ctx.resume(); enabled = !enabled; draw(); return; }
     setSession();
     var AC = window.AudioContext || window.webkitAudioContext;
-    if (!AC) { lastErr = 'This browser has no Web Audio.'; draw(); return; }
+    if (!AC) { lastErr = '此浏览器不支持 Web Audio。'; draw(); return; }
     ctx = new AC({ latencyHint: 'interactive' });
     enabled = true;
     var done = function () { post({ type: 'character', mode: st.character }); post({ type: 'speaker', mode: speaker }); post({ type: 'profile', id: st.profile, tune: st.tune }); push(); draw(); };
     var url = ${cfg.mode === 'demo' ? 'null' : "q('/worklet.js')"};
     var viaWorklet = function () {
-        if (!ctx.audioWorklet) return Promise.reject(new Error('no AudioWorklet'));
+        if (!ctx.audioWorklet) return Promise.reject(new Error('不支持 AudioWorklet'));
         if (!url) {
             var code = [].map.call(document.querySelectorAll('script'), function (s) { return s.textContent; }).slice(0, 2).join('\\n') + ${JSON.stringify(WORKLET)};
             url = URL.createObjectURL(new Blob([code], { type: 'application/javascript' }));
@@ -229,7 +229,7 @@ try { var mv = localStorage.getItem('activeSoundMix'); if (mv === '0') st.mix = 
 function setSession() {
     // 'ambient' mixes with other apps' audio (music keeps playing); 'playback' interrupts it
     try { if (navigator.audioSession) navigator.audioSession.type = st.mix ? 'ambient' : 'playback'; } catch (e) {}
-    $('mix').textContent = 'Mix with music: ' + (st.mix ? 'ON' : 'OFF');
+    $('mix').textContent = '与音乐混音：' + (st.mix ? '开' : '关');
 }
 $('mix').onclick = function () { st.mix = !st.mix; try { localStorage.setItem('activeSoundMix', st.mix ? '1' : '0'); } catch (e) {} setSession(); };
 setSession(); showCharacter();
@@ -248,7 +248,7 @@ showSpeaker();
 
 // ---------- tuning (per engine; on the car page saved in the car)
 var tuneTouched = 0, demoTunes = {};
-function pct(v) { return v === 0 ? 'Off' : Math.round(v * 100) + ' %'; }
+function pct(v) { return v === 0 ? '关' : Math.round(v * 100) + ' %'; }
 function buildTune() {
     var box = $('tune'), p = E.get(st.profile); box.innerHTML = '';
     $('tunename').textContent = '- ' + p.name.toUpperCase();
@@ -285,20 +285,20 @@ function buildEngines() {
     });
 }
 function draw() {
-    var a = $('audio'); a.textContent = !ctx ? 'TAP TO START SOUND' : enabled ? 'PHONE SOUND: ON' : 'PHONE SOUND: OFF';
+    var a = $('audio'); a.textContent = !ctx ? '点按开启声浪' : enabled ? '手机声浪：开' : '手机声浪：关';
     a.className = 'big' + (enabled ? '' : ' off');
-    if ($('power')) { $('power').textContent = 'CAR SOUND: ' + (st.on ? 'ON' : 'OFF'); $('power').className = 'big' + (st.on ? '' : ' off'); }
+    if ($('power')) { $('power').textContent = '车载声浪：' + (st.on ? '开' : '关'); $('power').className = 'big' + (st.on ? '' : ' off'); }
     $('volv').textContent = Math.round(st.volume * 100) + ' %';
     var chip = $('chip'), ok = fresh();
-    if (lastErr) { chip.textContent = 'ERROR'; chip.className = 'chip bad'; $('hint').innerHTML = '<span class="err"></span>'; $('hint').firstChild.textContent = lastErr; }
-    else if (MODE === 'demo') { chip.textContent = 'DEMO'; chip.className = 'chip warn'; }
-    else if (!ok) { chip.textContent = 'NO CAR'; chip.className = 'chip bad'; }
-    else if (st.demo) { chip.textContent = 'CAR DEMO DATA'; chip.className = 'chip warn'; }
-    else if (!st.running) { chip.textContent = 'ENGINE OFF'; chip.className = 'chip'; }
-    else { chip.textContent = audible() ? 'LIVE' : 'READY'; chip.className = 'chip ok'; }
-    if ($('carline')) $('carline').textContent = !ok ? 'No answer from the car. Same Wi-Fi as the car? Scan the QR code again.'
-        : st.running ? 'Engine ' + Math.round(st.realRpm || 0) + ' rpm, ' + Math.round(st.speed || 0) + ' km/h' + (st.demo ? ' (demo data: car not answering)' : '')
-        : (st.reason || 'Engine off');
+    if (lastErr) { chip.textContent = '错误'; chip.className = 'chip bad'; $('hint').innerHTML = '<span class="err"></span>'; $('hint').firstChild.textContent = lastErr; }
+    else if (MODE === 'demo') { chip.textContent = '演示'; chip.className = 'chip warn'; }
+    else if (!ok) { chip.textContent = '未连接车辆'; chip.className = 'chip bad'; }
+    else if (st.demo) { chip.textContent = '车辆演示数据'; chip.className = 'chip warn'; }
+    else if (!st.running) { chip.textContent = '发动机未启动'; chip.className = 'chip'; }
+    else { chip.textContent = audible() ? '实时' : '就绪'; chip.className = 'chip ok'; }
+    if ($('carline')) $('carline').textContent = !ok ? '车辆无响应。与车辆同一 Wi-Fi 吗？请重新扫码。'
+        : st.running ? '发动机 ' + Math.round(st.realRpm || 0) + ' rpm，' + Math.round(st.speed || 0) + ' km/h' + (st.demo ? '（演示数据：车辆无响应）' : '')
+        : (st.reason || '发动机未启动');
 }
 function tach() {
     var c = $('tach'), g = c.getContext('2d'), W = c.width, H = c.height, p = E.get(st.profile);
@@ -314,11 +314,11 @@ function tach() {
     g.fillStyle = on ? '#ffffff' : '#7d889a'; g.textAlign = 'center';
     g.font = '800 120px -apple-system,Segoe UI,Roboto,sans-serif'; g.fillText(Math.round(st.rpm / 10) * 10, cx, cy - 92);
     g.font = '700 30px -apple-system,Segoe UI,Roboto,sans-serif'; g.fillStyle = '#8b97aa';
-    g.fillText(MODE === 'demo' && st.kmh !== undefined ? (p.kind === 'tonal' ? '' : 'GEAR ' + st.gear + '  -  ') + Math.round(st.kmh) + ' KM/H  -  ' + p.short
+    g.fillText(MODE === 'demo' && st.kmh !== undefined ? (p.kind === 'tonal' ? '' : st.gear + ' 档  -  ') + Math.round(st.kmh) + ' KM/H  -  ' + p.short
         : 'RPM  -  ' + p.name.toUpperCase(), cx, cy - 40);
     g.fillStyle = '#1b2431'; g.fillRect(cx - 200, cy - 14, 400, 12);
     g.fillStyle = '#e1001a'; g.fillRect(cx - 200, cy - 14, 400 * Math.max(0, Math.min(1, st.load)), 12);
-    g.font = '700 22px -apple-system,Segoe UI,Roboto,sans-serif'; g.fillStyle = '#8b97aa'; g.fillText('LOAD', cx, cy + 24);
+    g.font = '700 22px -apple-system,Segoe UI,Roboto,sans-serif'; g.fillStyle = '#8b97aa'; g.fillText('负荷', cx, cy + 24);
 }
 
 $('audio').onclick = startAudio;
@@ -326,7 +326,7 @@ $('vol').oninput = function () { st.volume = this.value / 100; push(); draw(); }
 $('vol').onchange = function () { send({ volume: st.volume }); };
 if ($('power')) $('power').onclick = function () { st.on = !st.on; push(); draw(); send({ on: st.on }); };
 if ($('pedal')) {
-    var stopAuto = function () { sim.auto = false; $('auto').textContent = 'AUTO DRIVE: OFF'; $('auto').className = 'big off'; };
+    var stopAuto = function () { sim.auto = false; $('auto').textContent = '自动驾驶：关'; $('auto').className = 'big off'; };
     var pedal = $('pedal'), pid = null;
     var setGas = function (e) {
         var r = pedal.getBoundingClientRect();
@@ -343,7 +343,7 @@ if ($('pedal')) {
     }); });
     $('brake').addEventListener('pointerdown', function (e) { e.preventDefault(); stopAuto(); sim.brake = 1; $('brake').className = 'big gas'; if (!ctx) startAudio(); });
     ['pointerup', 'pointercancel', 'pointerleave'].forEach(function (n) { $('brake').addEventListener(n, function () { sim.brake = 0; $('brake').className = 'big off gas'; }); });
-    $('auto').onclick = function () { sim.auto = !sim.auto; sim.t = 0; this.textContent = 'AUTO DRIVE: ' + (sim.auto ? 'ON' : 'OFF'); this.className = 'big' + (sim.auto ? '' : ' off'); if (!ctx) startAudio(); };
+    $('auto').onclick = function () { sim.auto = !sim.auto; sim.t = 0; this.textContent = '自动驾驶：' + (sim.auto ? '开' : '关'); this.className = 'big' + (sim.auto ? '' : ' off'); if (!ctx) startAudio(); };
 }
 buildEngines(); buildTune(); draw(); tach();
 setInterval(function () { if (MODE === 'demo') simStep(Date.now()); else poll(); }, MODE === 'demo' ? 30 : 60);

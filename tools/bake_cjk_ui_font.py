@@ -61,7 +61,12 @@ def ui_codepoints(old):
     (settings labels like 左右位置 were missing and rendered as ??)."""
     cps = {int(k) for k in old["sizes"][0]["glyphs"]}
     for rel in ("apps/cluster_lyrics/app.json", "apps/cluster_lyrics/main.js",
-                "apps/cluster_lyrics/car_nowplaying.js", "kit/runtime/sheet.js"):
+                "apps/cluster_lyrics/car_nowplaying.js", "kit/runtime/sheet.js",
+                "apps/active_sound/app.json", "apps/active_sound/ui.js",
+                "apps/active_sound/engines.js", "apps/active_sound/main.js",
+                "apps/active_sound/vehicle.js", "apps/active_sound/player.js",
+                "apps/active_sound/overlay.js", "apps/active_sound/hu_route.js",
+                "apps/active_sound/carplay_mix.js"):
         text = open(os.path.join(ROOT, rel), encoding="utf8").read()
         cps.update(ord(c) for c in text if ord(c) >= 0x3000)
     return sorted(cps)

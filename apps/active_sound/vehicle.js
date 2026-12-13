@@ -20,12 +20,12 @@
     var G = 9.81, RHO = 1.2, ETA = 0.9;
     // kW, kg, top speed km/h, gears, shift time s, CdA m2, wheel radius m
     var GROUP = {
-        Race: { kw: 420, kg: 1450, vmax: 310, gears: 7, shift: 0.1, cda: 0.62 },
-        Sport: { kw: 280, kg: 1650, vmax: 270, gears: 8, shift: 0.18, cda: 0.66 },
-        Classic: { kw: 300, kg: 1750, vmax: 250, gears: 6, shift: 0.3, cda: 0.75 },
-        Luxury: { kw: 450, kg: 1950, vmax: 300, gears: 8, shift: 0.2, cda: 0.68 },
-        Diesel: { kw: 140, kg: 1650, vmax: 225, gears: 8, shift: 0.25, cda: 0.66 },
-        Electric: { kw: 300, kg: 2100, vmax: 200, gears: 1, shift: 0, cda: 0.6 },
+        '竞速': { kw: 420, kg: 1450, vmax: 310, gears: 7, shift: 0.1, cda: 0.62 },
+        '运动': { kw: 280, kg: 1650, vmax: 270, gears: 8, shift: 0.18, cda: 0.66 },
+        '经典': { kw: 300, kg: 1750, vmax: 250, gears: 6, shift: 0.3, cda: 0.75 },
+        '豪华': { kw: 450, kg: 1950, vmax: 300, gears: 8, shift: 0.2, cda: 0.68 },
+        '柴油': { kw: 140, kg: 1650, vmax: 225, gears: 8, shift: 0.25, cda: 0.66 },
+        '电动': { kw: 300, kg: 2100, vmax: 200, gears: 1, shift: 0, cda: 0.6 },
     };
     var OWN = {
         vtwin: { kw: 70, kg: 340, vmax: 190, gears: 6, shift: 0.15, cda: 0.5, wheel: 0.32 },
@@ -37,7 +37,7 @@
         v8_muscle: { kw: 520, kg: 1850, vmax: 290 },
     };
     function settings(p) {
-        var g = GROUP[p.group] || GROUP.Sport, o = OWN[p.id] || {}, s = {}, k;
+        var g = GROUP[p.group] || GROUP['运动'], o = OWN[p.id] || {}, s = {}, k;
         for (k in g) s[k] = g[k];
         for (k in o) s[k] = o[k];
         if (!s.wheel) s.wheel = 0.33;

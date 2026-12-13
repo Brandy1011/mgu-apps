@@ -72,7 +72,7 @@ mgu.run({
         const car = new Car(ctx, ['rpm', 'speed', 'torque', 'accel'], { pollMs: 3000 });
         const ui = makeUi(G);
         let page = PAGE.SOUND, notice = null, noticeAt = 0, dirty = true;
-        let target = { running: false, rpm: 0, load: 0, reason: 'Starting', demo: false };
+        let target = { running: false, rpm: 0, load: 0, reason: '启动中', demo: false };
         let exporting = false, exportText = '';
         let huRetryAt = 0, huStopAt = 0, ovRetryAt = 0, ovStopAt = 0;
 
@@ -92,7 +92,7 @@ mgu.run({
         const route = ctx.signals ? new HuRoute(ctx.signals, { dataDir: ctx.dataDir }) : null;
         let huTest = { busy: false, text: '' };
         const player = new LivePlayer({ profile: profile(), tune: tuneOf(), route, log, onState: (s) => {
-            if (s.status === 'error') say('Head unit audio: ' + s.detail);
+            if (s.status === 'error') say('车机音频：' + s.detail);
             log.info('head unit audio ' + s.status + (s.detail ? ': ' + s.detail : ''));
             dirty = true;
         } });
@@ -106,9 +106,9 @@ mgu.run({
             report: (r) => { r.channel = name; try { fs.writeFileSync(path.join(ctx.dataDir, 'active-sound-' + name + '-report.json'), JSON.stringify(r, null, 1)); } catch (e) { log.warn(name + ' report: ' + e.message); } },
             onState: (s) => {
             if (s.status === 'error') {
-                say((name === 'overlay' ? 'Overlay: ' : 'Interrupt: ') + s.detail);
+                say((name === 'overlay' ? '叠加通道：' : '插播通道：') + s.detail);
                 // the player refused every input: do not hammer it every 15 s
-                if (/did not play|not accepted|Test clip/.test(s.detail)) ovRetryAt = Date.now() + 5 * 60000;
+                if (/未播放任何输入|未被接受|测试片段/.test(s.detail)) ovRetryAt = Date.now() + 5 * 60000;
             }
             log.info(name + ' ' + s.status + (s.detail ? ': ' + s.detail : ''));
             dirty = true;
@@ -117,7 +117,7 @@ mgu.run({
         let dspClient = null; try { dspClient = require('./kit/dsp-client'); } catch (_) { /* older kit */ }
         const cpMix = ctx.signals ? new CarPlayMix((n) => player.synth.renderS16(n), { log, gainDb: () => cfg.mixDb, request: dspClient && dspClient.request,
             onState: (s) => {
-                if (s.status === 'error') say('CarPlay mix: ' + s.detail);
+                if (s.status === 'error') say('CarPlay 混音：' + s.detail);
                 log.info('carplay mix ' + s.status + (s.detail ? ': ' + s.detail : ''));
                 dirty = true;
             } }) : null;
@@ -126,9 +126,9 @@ mgu.run({
         log.info('Active Sound: head unit player ' + (huBackend ? huBackend.name + ' ' + huBackend.bin : 'not found (aplay/ffmpeg missing)'));
 
         const actions = {
-            toggle: () => { cfg.on = !cfg.on; save(); say(cfg.on ? 'Sound on: ' + profile().name : 'Sound off'); },
+            toggle: () => { cfg.on = !cfg.on; save(); say(cfg.on ? '声浪已开启：' + profile().name : '声浪已关闭'); },
             pick: (id) => {
-                if (!E.PROFILES.some((p) => p.id === id)) throw new Error('Unknown engine');
+                if (!E.PROFILES.some((p) => p.id === id)) throw new Error('未知发动机');
                 if (cfg.profile === id) return;
                 cfg.profile = id; player.setProfile(profile(), tuneOf()); save(); say(profile().name);
             },
@@ -143,7 +143,7 @@ mgu.run({
                 const cur = tuneOf()[key] === undefined ? 1 : tuneOf()[key];
                 actions.tune({ [key]: Math.max(0, Math.min(E.TUNE_MAX, cur + d * E.TUNE_STEP)) });
             },
-            tuneReset: () => { delete cfg.tune[cfg.profile]; player.setTune(null); save(); say(profile().name + ': tuning reset'); },
+            tuneReset: () => { delete cfg.tune[cfg.profile]; player.setTune(null); save(); say(profile().name + '：调校已重置'); },
             next: () => actions.pick(E.step(cfg.profile, 1)),
             prev: () => actions.pick(E.step(cfg.profile, -1)),
             volume: (v) => { cfg.volume = Math.round(Math.max(0, Math.min(1, v)) * 20) / 20; save(); },
@@ -152,39 +152,39 @@ mgu.run({
             nextOutput: () => {
                 const usable = OUTPUTS.filter((o) => o === 'phone' || (APP_CHANNELS.indexOf(o) >= 0 || o === 'carplay' ? !!ctx.signals : !!huBackend));
                 cfg.output = usable[(usable.indexOf(output()) + 1) % usable.length]; huRetryAt = 0; ovRetryAt = 0; save();
-                if (cfg.output === 'carplay') say('Head unit via CarPlay: mixed into the CarPlay music - needs the CarPlay switch in the Equalizer app');
-                if (cfg.output === 'overlay') say('Head unit overlay (test): BMW app channel on top of the media - muted while CarPlay plays');
-                if (cfg.output === 'interrupt') say('Head unit interrupt (test): BMW announcement channel - may lower the music');
+                if (cfg.output === 'carplay') say('车机经 CarPlay：混入 CarPlay 音乐——需在均衡器应用中开启 CarPlay 开关');
+                if (cfg.output === 'overlay') say('车机叠加通道（测试）：BMW 应用通道叠加在媒体之上——CarPlay 播放时会静音');
+                if (cfg.output === 'interrupt') say('车机插播通道（测试）：BMW 播报通道——可能会压低音乐');
             },
             nextCharacter: () => actions.character(cfg.character === 'subtle' ? 'detailed' : 'subtle'),
             character: (c) => {
-                if (CHARACTERS.indexOf(c) < 0) throw new Error('Unknown character');
+                if (CHARACTERS.indexOf(c) < 0) throw new Error('未知声浪风格');
                 cfg.character = c; player.setCharacter(c); save();
-                say(c === 'subtle' ? 'Subtle: low engine orders underneath, like a factory ASD' : 'Detailed: full exhaust sound');
+                say(c === 'subtle' ? '柔和：低阶发动机谐波垫底，如原厂 ASD' : '细腻：完整排气声浪');
             },
             huTest: () => {
                 if (huTest.busy) return;
-                if (!route) { huTest.text = 'No AudioManager access in this runtime'; return; }
+                if (!route) { huTest.text = '当前运行环境无法访问 AudioManager'; return; }
                 huTest = { busy: true, text: '', lines: null }; dirty = true;
                 const canProbe = !!huBackend && huBackend.route;
                 route.discover(canProbe ? (d) => player.probe(d) : null).then((r) => {
                     const file = path.join(ctx.dataDir, 'active-sound-hu-report.json');
                     try { fs.writeFileSync(file, JSON.stringify(r, null, 1)); } catch (e) { log.warn('hu report: ' + e.message); }
-                    const cand = r.candidates.map((c) => c.source + (c.present ? (c.available ? (c.endpoint ? (c.endpoint === 'ok' ? ' ok' : ' endpoint failed') : ' free') : ' unavailable') : ' missing')).join(', ');
-                    huTest.text = (r.chosen ? 'Usable: ' + r.chosen : 'No usable source') + ' (' + cand + ')' +
-                        (r.frontInUse.length ? '; front speakers used by ' + r.frontInUse.join(', ') : '') + (canProbe ? '' : '; mgu-sound-pcm not installed');
+                    const cand = r.candidates.map((c) => c.source + (c.present ? (c.available ? (c.endpoint ? (c.endpoint === 'ok' ? ' ok' : ' 端点失败') : ' 空闲') : ' 不可用') : ' 缺失')).join(', ');
+                    huTest.text = (r.chosen ? '可用：' + r.chosen : '无可用音源') + ' (' + cand + ')' +
+                        (r.frontInUse.length ? '；前扬声器正被占用：' + r.frontInUse.join(', ') : '') + (canProbe ? '' : '；未安装 mgu-sound-pcm');
                     // full result on the page (the row text is cut off): candidates, front sink, every source
                     huTest.lines = [
-                        (r.chosen ? 'Usable: ' + r.chosen : 'No usable source') + '  -  ' + cand + (canProbe ? '' : '  -  PCM Output tool not installed'),
-                        'Front speakers: ' + (r.frontSink ? (r.frontInUse.length ? 'used by ' + r.frontInUse.join(', ') : 'free') : 'MediaSink_Front not found'),
-                        'Available sources (' + r.sources.filter((x) => x.available).length + '/' + r.sources.length + '): ' +
+                        (r.chosen ? '可用：' + r.chosen : '无可用音源') + '  -  ' + cand + (canProbe ? '' : '  -  未安装 PCM Output 工具'),
+                        '前扬声器：' + (r.frontSink ? (r.frontInUse.length ? '正被占用：' + r.frontInUse.join(', ') : '空闲') : '未找到 MediaSink_Front'),
+                        '可用音源（' + r.sources.filter((x) => x.available).length + '/' + r.sources.length + '）：' +
                             r.sources.filter((x) => x.available).map((x) => x.name).join(', '),
-                        'Unavailable: ' + (r.sources.filter((x) => !x.available).map((x) => x.name).join(', ') || '-'),
+                        '不可用：' + (r.sources.filter((x) => !x.available).map((x) => x.name).join(', ') || '-'),
                     ];
                     log.info('hu test: ' + huTest.text + ' - ' + r.sources.length + ' sources, report ' + file);
-                }, (e) => { huTest.text = 'Test failed: ' + (e.message || e); }).then(() => { huTest.busy = false; dirty = true; });
+                }, (e) => { huTest.text = '测试失败：' + (e.message || e); }).then(() => { huTest.busy = false; dirty = true; });
             },
-            nextMixLevel: () => { cfg.mixDb = MIX_LEVELS[(MIX_LEVELS.indexOf(cfg.mixDb) + 1) % MIX_LEVELS.length]; save(); say('CarPlay mix level +' + cfg.mixDb + ' dB'); },
+            nextMixLevel: () => { cfg.mixDb = MIX_LEVELS[(MIX_LEVELS.indexOf(cfg.mixDb) + 1) % MIX_LEVELS.length]; save(); say('CarPlay 混音电平 +' + cfg.mixDb + ' dB'); },
             nextRedline: () => { cfg.realRedline = M.nextIn(M.REAL_REDLINES, cfg.realRedline, 1); save(); },
             nextTorque: () => { cfg.maxTorque = M.nextIn(M.MAX_TORQUES, cfg.maxTorque, 1); save(); },
             exportWav: () => {
@@ -194,8 +194,8 @@ mgu.run({
                 exportDrive(p, ctx.dataDir, tuneOf(p.id), cfg.character).then((r) => {
                     exportText = path.basename(r.file) + ' (' + Math.round(r.bytes / 1048576 * 10) / 10 + ' MB)';
                     log.info('WAV export ' + r.file + ' ' + r.bytes + ' bytes');
-                    say('Saved ' + path.basename(r.file));
-                }, (e) => { exportText = 'Export failed: ' + e.message; log.warn('WAV export: ' + e.stack); })
+                    say('已保存 ' + path.basename(r.file));
+                }, (e) => { exportText = '导出失败：' + e.message; log.warn('WAV export: ' + e.stack); })
                     .then(() => { exporting = false; dirty = true; });
             },
         };
@@ -221,7 +221,7 @@ mgu.run({
                 if (typeof body.character === 'string' && body.character !== cfg.character) actions.character(body.character);
                 if (body.tune && typeof body.tune === 'object' && !Array.isArray(body.tune)) actions.tune(body.tune);
                 if (typeof body.volume === 'number' && isFinite(body.volume)) actions.volume(body.volume);
-                if (typeof body.on === 'boolean' && body.on !== cfg.on) { cfg.on = body.on; save(); say(cfg.on ? 'Sound on (phone)' : 'Sound off (phone)'); }
+                if (typeof body.on === 'boolean' && body.on !== cfg.on) { cfg.on = body.on; save(); say(cfg.on ? '声浪已开启（手机）' : '声浪已关闭（手机）'); }
                 return { ok: true, on: cfg.on, profile: cfg.profile, volume: cfg.volume, tune: tuneOf() };
             },
         }, log);
@@ -261,7 +261,7 @@ mgu.run({
                 else if (now >= huStopAt) { huStopAt = 0; player.stop(); }
             }
             const ph = server.phoneConnected();
-            if (ph !== lastPhone) { lastPhone = ph; dirty = true; say(ph ? 'Phone connected' : 'Phone disconnected'); }
+            if (ph !== lastPhone) { lastPhone = ph; dirty = true; say(ph ? '手机已连接' : '手机已断开'); }
         }, 50);
         setInterval(() => server.poll(), 1000);
 
@@ -269,31 +269,31 @@ mgu.run({
             const d = car.data(), r = [];
             const real = target.running
                 ? Math.round(d.rpm) + ' rpm  -  ' + (typeof d.speed === 'number' ? Math.round(d.speed) : '--') + ' km/h  -  ' +
-                  (target.loadSource === 'torque' ? Math.round(d.torque) + ' Nm' : target.loadSource === 'accel' ? 'load from accel.' : 'no torque signal')
+                  (target.loadSource === 'torque' ? Math.round(d.torque) + ' Nm' : target.loadSource === 'accel' ? '负荷来自加速度' : '无扭矩信号')
                 : target.reason;
-            r.push({ name: target.demo ? 'Car (DEMO data)' : 'Car', value: real, state: target.running ? (target.demo ? 'warn' : 'ok') : 'off' });
-            r.push({ name: 'Sound', value: !cfg.on ? 'Off' : sounding() ? 'On - following the engine' : target.demo ? 'On - silent with demo data' : 'On - waiting for the engine',
+            r.push({ name: target.demo ? '车辆（演示数据）' : '车辆', value: real, state: target.running ? (target.demo ? 'warn' : 'ok') : 'off' });
+            r.push({ name: '声浪', value: !cfg.on ? '关' : sounding() ? '开 - 跟随发动机' : target.demo ? '开 - 演示数据时静音' : '开 - 等待发动机启动',
                 state: !cfg.on ? 'off' : sounding() ? 'ok' : 'warn' });
             const ph = server.phoneConnected();
             if (output() === 'carplay') {
                 const f = cpMix.stats.filter;
-                r.push({ name: 'Head unit (CarPlay mix)', value: cpMix.playing()
-                    ? (cpMix.detail || 'Running') + (f && f.mix_frames ? ' - ' + Math.round(f.mix_frames / 48000) + ' s mixed' : '')
-                        + (f && f.mix_underruns ? ', ' + f.mix_underruns + ' gaps' : '')
-                    : cpMix.detail || (sounding() ? 'Starting' : 'Waiting for sound on and engine'),
+                r.push({ name: '车机（CarPlay 混音）', value: cpMix.playing()
+                    ? (cpMix.detail || '运行中') + (f && f.mix_frames ? ' - 已混音 ' + Math.round(f.mix_frames / 48000) + ' 秒' : '')
+                        + (f && f.mix_underruns ? '，' + f.mix_underruns + ' 处间断' : '')
+                    : cpMix.detail || (sounding() ? '启动中' : '等待开启声浪与发动机启动'),
                     state: cpMix.status === 'error' ? 'bad' : f && f.mix_state === 2 ? 'ok' : 'warn' });
             }
             if (APP_CHANNELS.indexOf(output()) >= 0) {
                 const overlay = channels[output()], st = overlay.stats, secs = (st.served / 48000).toFixed(0);
-                r.push({ name: output() === 'overlay' ? 'Head unit overlay' : 'Head unit interrupt', value: overlay.playing()
-                    ? (overlay.detail || 'Running') + ' - player read ' + secs + ' s' + (st.playerTime !== null ? ', player time ' + (st.playerTime / 1000).toFixed(0) + ' s' : '')
-                    : overlay.detail || (sounding() ? 'Starting' : 'Waiting for sound on and engine'),
+                r.push({ name: output() === 'overlay' ? '车机叠加通道' : '车机插播通道', value: overlay.playing()
+                    ? (overlay.detail || '运行中') + ' - 播放器已读取 ' + secs + ' 秒' + (st.playerTime !== null ? '，播放器时间 ' + (st.playerTime / 1000).toFixed(0) + ' 秒' : '')
+                    : overlay.detail || (sounding() ? '启动中' : '等待开启声浪与发动机启动'),
                     state: overlay.status === 'error' ? 'bad' : overlay.playing() && st.served > 0 ? 'ok' : 'warn' });
             }
-            r.push({ name: 'Phone', value: output() !== 'phone' && output() !== 'both' ? 'Not used (output: ' + output() + ')' : ph ? 'Connected - sound plays on the phone' : 'Not linked - see PHONE',
+            r.push({ name: '手机', value: output() !== 'phone' && output() !== 'both' ? '未使用（输出：' + output() + '）' : ph ? '已连接 - 声浪在手机上播放' : '未连接 - 见手机页',
                 state: output() === 'car' ? 'off' : ph ? 'ok' : 'warn' });
-            r.push({ name: 'Head unit audio', value: !huBackend ? 'Install tool Active Sound PCM Output' : !wantsHu() ? 'Not used (output: ' + output() + ')' :
-                player.playing() ? 'Playing via ' + huBackend.name + ' (speakers not confirmed)' : player.detail || 'Ready (' + huBackend.name + ')',
+            r.push({ name: '车机音频', value: !huBackend ? '请安装工具 Active Sound PCM Output' : !wantsHu() ? '未使用（输出：' + output() + '）' :
+                player.playing() ? '正在通过 ' + huBackend.name + ' 播放（未确认扬声器）' : player.detail || '就绪（' + huBackend.name + '）',
                 state: !wantsHu() ? 'off' : player.status === 'error' ? 'bad' : player.playing() ? 'ok' : 'warn' });
             return r;
         }

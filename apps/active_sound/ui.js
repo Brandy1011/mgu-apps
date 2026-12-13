@@ -3,20 +3,20 @@
  * ui.js - everything Active Sound draws on the centre display (1600 x 520).
  * Pure drawing from a view model; main.js decides. Touch / iDrive targets are registered
  * through G.button / cv.target (left to right, top to bottom: the order the knob walks them).
- * ASCII only: the renderer's fonts have no arrows or umlauts.
+ * Localized (zh-CN): ascii() passes CJK through; other non-ASCII becomes '?'.
  */
 const qrcode = require('./qr_vendor');
 const E = require('./engines');
 
 const W = 1600, H = 520;
-const TABS = ['Sound', 'Engines', 'Tune', 'Phone', 'Setup'];
+const TABS = ['声浪', '发动机', '调校', '手机', '设置'];
 const PAGE = { SOUND: 0, ENGINES: 1, TUNE: 2, PHONE: 3, SETUP: 4 };
 const TOP = 52, EDGE = 24, FOOT_Y = 452, FOOT_H = 52;
 
 function makeUi(G) {
     const withAlpha = G.withAlpha;
     const LIT = { literal: true };
-    function ascii(v) { return String(v === undefined || v === null ? '' : v).replace(/[^\x20-\x7e]/g, '?'); }
+    function ascii(v) { return String(v === undefined || v === null ? '' : v).replace(/[^\x20-\x7e\u3000-\u303f\uff00-\uffef\u4e00-\u9fff]/g, '?'); }
     function fit(cv, value, size, width, opts) {
         const o = Object.assign({}, opts || {}, LIT);
         let s = ascii(value);
@@ -53,7 +53,7 @@ function makeUi(G) {
         const bw = 180, bx = cx - bw / 2, by = cy + 78;
         cv.roundRect(bx, by, bw, 12, 6, t.track);
         if (vm.running) cv.roundRect(bx, by, Math.max(12, bw * vm.load), 12, 6, t.sel || t.accent);
-        cv.text('LOAD ' + (vm.running ? Math.round(vm.load * 100) + ' %' : '--'), cx, by + 40, 18, t.dim, { align: 'center', font: 'bold', spacing: 2, literal: true });
+        cv.text('负荷 ' + (vm.running ? Math.round(vm.load * 100) + ' %' : '--'), cx, by + 40, 18, t.dim, { align: 'center', font: 'bold', spacing: 2, literal: true });
     }
     function statusRow(cv, t, x, y, w, name, value, state) {
         const c = state === 'ok' ? '#3ddc97' : state === 'warn' ? t.warn : state === 'bad' ? t.crit : t.dim;
@@ -74,14 +74,14 @@ function makeUi(G) {
         rows.forEach((r, i) => statusRow(cv, t, x + 28, TOP + 194 + i * 46, w - 56, r.name, r.value, r.state));
         // footer
         let fx = EDGE;
-        fx += btn(cv, t, fx, 300, vm.on ? 'Sound: on' : 'Sound: off', a.toggle, { primary: vm.on }) + 16;
-        fx += btn(cv, t, fx, 170, '< Prev', a.prev) + 12;
-        fx += btn(cv, t, fx, 170, 'Next >', a.next) + 28;
-        fx += btn(cv, t, fx, 120, 'Vol -', a.volDown) + 12;
+        fx += btn(cv, t, fx, 300, vm.on ? '声浪：开' : '声浪：关', a.toggle, { primary: vm.on }) + 16;
+        fx += btn(cv, t, fx, 170, '< 上一个', a.prev) + 12;
+        fx += btn(cv, t, fx, 170, '下一个 >', a.next) + 28;
+        fx += btn(cv, t, fx, 120, '音量 -', a.volDown) + 12;
         if (cv.own) cv.text(Math.round(vm.volume * 100) + ' %', fx + 60, FOOT_Y + 35, 24, t.text, { align: 'center', font: 'bold', literal: true });
         fx += 132;
-        btn(cv, t, fx, 120, 'Vol +', a.volUp);
-        if (!cv.own) label(cv, 'Volume ' + Math.round(vm.volume * 100) + ' %', EDGE + 624 + 28, TOP + 376, 18, t.dim, 400);
+        btn(cv, t, fx, 120, '音量 +', a.volUp);
+        if (!cv.own) label(cv, '音量 ' + Math.round(vm.volume * 100) + ' %', EDGE + 624 + 28, TOP + 376, 18, t.dim, 400);
     }
 
     /* ---------------- Engines ---------------- */
@@ -95,14 +95,14 @@ function makeUi(G) {
             const tuned = vm.cfg.tune && vm.cfg.tune[p.id];
             label(cv, p.name, x + 16, y + 31, 21, t.text, cw - 32, { font: 'bold' });
             label(cv, E.spec(p), x + 16, y + 57, 16, t.dim, tuned ? cw - 100 : cw - 32);
-            if (tuned) label(cv, 'TUNED', x + cw - 16, y + 57, 14, t.accent2 || t.warn, 80, { align: 'right', font: 'bold', spacing: 1 });
+            if (tuned) label(cv, '已调校', x + cw - 16, y + 57, 14, t.accent2 || t.warn, 80, { align: 'right', font: 'bold', spacing: 1 });
             if (cv.target) cv.target(x, y, cw, ch, () => a.pick(p.id), 'ENG_' + p.id);
         });
         let fx = EDGE;
-        fx += btn(cv, t, fx, 300, vm.on ? 'Sound: on' : 'Sound: off', a.toggle, { primary: vm.on }) + 16;
-        fx += btn(cv, t, fx, 170, '< Prev', a.prev) + 12;
-        btn(cv, t, fx, 170, 'Next >', a.next);
-        label(cv, 'Tap an engine. It changes on the car and on a linked phone.', W - EDGE, FOOT_Y + 34, 18, t.dim, 760, { align: 'right' });
+        fx += btn(cv, t, fx, 300, vm.on ? '声浪：开' : '声浪：关', a.toggle, { primary: vm.on }) + 16;
+        fx += btn(cv, t, fx, 170, '< 上一个', a.prev) + 12;
+        btn(cv, t, fx, 170, '下一个 >', a.next);
+        label(cv, '点选发动机，车机与已连接手机同步切换。', W - EDGE, FOOT_Y + 34, 18, t.dim, 760, { align: 'right' });
     }
 
     /* ---------------- Tune ---------------- */
@@ -122,15 +122,15 @@ function makeUi(G) {
             cv.roundRect(bx, by, bw, 12, 6, t.track);
             if (v > 0) cv.roundRect(bx, by, Math.max(12, bw * v / E.TUNE_MAX), 12, 6, v === 1 ? withAlpha(S, 0.6) : S);
             cv.fillRect(bx + bw / 2 - 1, by - 5, 2, 22, withAlpha('#ffffff', 0.5));
-            label(cv, v === 0 ? 'Off' : pct(v), bx + bw / 2, by + 36, 14, v === 1 ? t.dim : t.text, 120, { align: 'center', font: 'bold' });
+            label(cv, v === 0 ? '关' : pct(v), bx + bw / 2, by + 36, 14, v === 1 ? t.dim : t.text, 120, { align: 'center', font: 'bold' });
             G.button(cv, t, x + cw - 196, y + 6, 88, rh - 20, '-', () => a.tuneStep(c.key, -1), { key: 'T-' + c.key });
             G.button(cv, t, x + cw - 100, y + 6, 88, rh - 20, '+', () => a.tuneStep(c.key, 1), { key: 'T+' + c.key });
         });
         let fx = EDGE;
-        fx += btn(cv, t, fx, 170, '< Prev', a.prev) + 12;
-        fx += btn(cv, t, fx, 170, 'Next >', a.next) + 16;
-        fx += btn(cv, t, fx, 220, 'Reset sound', a.tuneReset) + 24;
-        label(cv, 'Tuning: ' + vm.profile.name + '  -  100 % = as designed, saved per engine', W - EDGE, FOOT_Y + 34, 18, t.dim, W - EDGE - fx, { align: 'right' });
+        fx += btn(cv, t, fx, 170, '< 上一个', a.prev) + 12;
+        fx += btn(cv, t, fx, 170, '下一个 >', a.next) + 16;
+        fx += btn(cv, t, fx, 220, '重置调校', a.tuneReset) + 24;
+        label(cv, '调校：' + vm.profile.name + '  -  100 % 为原厂设定，按发动机保存', W - EDGE, FOOT_Y + 34, 18, t.dim, W - EDGE - fx, { align: 'right' });
     }
 
     /* ---------------- Phone ---------------- */
@@ -138,7 +138,7 @@ function makeUi(G) {
         let code = null;
         if (link) try { code = qrcode(0, 'M'); code.addData(link); code.make(); } catch (_) { code = null; }
         cv.roundRect(x, y, size, size, 14, code ? '#ffffff' : withAlpha('#000000', 0.45));
-        if (!code) { cv.text('NO LINK', x + size / 2, y + size / 2, 22, t.warn, { align: 'center', font: 'bold', literal: true }); return; }
+        if (!code) { cv.text('无链接', x + size / 2, y + size / 2, 22, t.warn, { align: 'center', font: 'bold', literal: true }); return; }
         const n = code.getModuleCount(), quiet = 3, cell = Math.floor(size / (n + quiet * 2)), span = cell * (n + quiet * 2);
         const ox = x + Math.floor((size - span) / 2), oy = y + Math.floor((size - span) / 2);
         for (let r = 0; r < n; r++) for (let c = 0; c < n; c++)
@@ -148,16 +148,16 @@ function makeUi(G) {
         const ph = vm.phone, size = 330;
         card(cv, EDGE, TOP, size + 48, FOOT_Y + FOOT_H - TOP);
         qr(cv, t, ph.listening ? ph.link : null, EDGE + 24, TOP + 22, size);
-        label(cv, ph.listening ? 'Scan with the phone camera' : 'Phone server not running', EDGE + 24 + size / 2, TOP + size + 60, 18,
+        label(cv, ph.listening ? '用手机相机扫码' : '手机服务未运行', EDGE + 24 + size / 2, TOP + size + 60, 18,
             ph.listening ? t.text : t.warn, size, { align: 'center' });
         const x = EDGE + size + 72, w = W - EDGE - x;
         card(cv, x, TOP, w, FOOT_Y + FOOT_H - TOP);
-        label(cv, 'ENGINE SOUND FROM YOUR PHONE', x + 28, TOP + 40, 16, t.dim, w - 56, { font: 'bold', spacing: 2 });
+        label(cv, '手机发声', x + 28, TOP + 40, 16, t.dim, w - 56, { font: 'bold', spacing: 2 });
         const steps = [
-            { ok: ph.listening, text: ph.listening ? 'App listens on port ' + ph.port : 'Port ' + ph.port + ': ' + (ph.error || 'starting') },
-            { ok: ph.net.ready, warn: !ph.net.known, text: ph.net.ready ? 'Car Wi-Fi port open (mgu-sound-net)' : ph.net.known ? 'Port helper: ' + (ph.net.error || 'waiting') : 'Port helper mgu-sound-net not running - install it in MGU Store' },
-            { ok: ph.connected, warn: !ph.connected, text: ph.connected ? 'Phone connected' : 'Phone on the car Wi-Fi, scan the code, keep the page open' },
-            { ok: ph.connected, warn: true, text: 'On the phone: tap START SOUND. CarPlay or Bluetooth audio plays it in the car' },
+            { ok: ph.listening, text: ph.listening ? '应用监听端口 ' + ph.port : '端口 ' + ph.port + '：' + (ph.error || '启动中') },
+            { ok: ph.net.ready, warn: !ph.net.known, text: ph.net.ready ? '车机 Wi-Fi 端口已开放 (mgu-sound-net)' : ph.net.known ? '端口助手：' + (ph.net.error || '等待中') : '端口助手 mgu-sound-net 未运行，请在 MGU Store 安装' },
+            { ok: ph.connected, warn: !ph.connected, text: ph.connected ? '手机已连接' : '手机连车机 Wi-Fi，扫码后保持页面打开' },
+            { ok: ph.connected, warn: true, text: '手机上点「点按开启声浪」，经 CarPlay/蓝牙在车内播放' },
         ];
         steps.forEach((s, i) => {
             const y = TOP + 92 + i * 56, c = s.ok ? '#3ddc97' : s.warn ? t.warn : t.crit;
@@ -166,8 +166,8 @@ function makeUi(G) {
             label(cv, s.text, x + 76, y, 22, s.ok ? t.text : t.dim, w - 110);
         });
         label(cv, ph.link, x + 28, TOP + 340, 18, t.dim, w - 56);
-        label(cv, 'The phone makes the sound itself (same synthesizer). The car only sends rpm and load.', x + 28, TOP + 380, 18, t.dim, w - 56);
-        label(cv, 'No data for 1.5 s: the phone fades out. Keep the volume moderate.', x + 28, TOP + 410, 18, t.dim, w - 56);
+        label(cv, '手机自行合成声音（同一合成器），车机只发送转速与负荷。', x + 28, TOP + 380, 18, t.dim, w - 56);
+        label(cv, '1.5 秒无数据手机自动淡出，音量请适中。', x + 28, TOP + 410, 18, t.dim, w - 56);
     }
 
     /* ---------------- Setup ---------------- */
@@ -179,23 +179,23 @@ function makeUi(G) {
     }
     function drawSetup(cv, t, vm, a) {
         card(cv, EDGE, TOP, W - 2 * EDGE, FOOT_Y + FOOT_H - TOP);
-        const c = vm.cfg, OUT = { phone: 'Phone', carplay: 'Head unit via CarPlay', overlay: 'Head unit overlay (test)', interrupt: 'Head unit interrupt (test)', car: 'Head unit (PCM)', both: 'Phone + head unit' };
+        const c = vm.cfg, OUT = { phone: '手机', carplay: '车机（CarPlay 混音）', overlay: '车机叠加层（测试）', interrupt: '车机插播（测试）', car: '车机（PCM）', both: '手机 + 车机' };
         const R = (i) => TOP + 46 + i * 58;
-        setRow(cv, t, R(0), 'Character', c.character === 'detailed' ? 'Detailed' : 'Subtle (factory ASD)',
-            c.character === 'detailed' ? 'Full exhaust sound with crackle and rasp' : 'Low engine orders only, underneath, grows with load', 'Change', a.nextCharacter, 'S_CHAR');
-        setRow(cv, t, R(1), 'Sound output', OUT[vm.output || c.output] || c.output,
-            (vm.output || c.output) === 'carplay' ? 'Mixed into CarPlay music - needs CarPlay on in the Equalizer app' :
-            (vm.output || c.output) === 'overlay' ? 'BMW overlay channel - silent while CarPlay plays music' :
-            (vm.output || c.output) === 'interrupt' ? 'BMW announcement channel - test over CarPlay, may lower the music' :
-            vm.huAvailable ? 'Head unit via ' + vm.huBackend + ' (only while no music plays there)' : 'Phone, or head unit overlay (test)', 'Change', a.nextOutput, 'S_OUT');
-        setRow(cv, t, R(2), 'Real redline', c.realRedline + ' rpm', 'Your engine\'s top rpm. 318d / diesel: 5000', 'Change', a.nextRedline, 'S_RED');
-        setRow(cv, t, R(3), 'Max torque', c.maxTorque + ' Nm', 'Full load at this torque. 318d: 400 Nm', 'Change', a.nextTorque, 'S_TQ');
-        setRow(cv, t, R(4), 'Demo drive WAV', vm.exporting ? 'Rendering...' : vm.exportText ? 'Saved' : '30 s, ' + vm.profile.short,
-            vm.exportText || 'Writes active-sound-<engine>.wav to the app data folder', 'Export', a.exportWav, 'S_WAV', { busy: vm.exporting });
+        setRow(cv, t, R(0), '风格', c.character === 'detailed' ? '细腻' : '柔和（原厂 ASD）',
+            c.character === 'detailed' ? '完整排气声，带回火与嘶吼' : '仅低阶次谐波垫底，随负荷增强', '切换', a.nextCharacter, 'S_CHAR');
+        setRow(cv, t, R(1), '输出', OUT[vm.output || c.output] || c.output,
+            (vm.output || c.output) === 'carplay' ? '混入 CarPlay 音乐，需在均衡器应用开启 CarPlay' :
+            (vm.output || c.output) === 'overlay' ? '宝马叠加通道，CarPlay 播放音乐时无声' :
+            (vm.output || c.output) === 'interrupt' ? '宝马播报通道，测试用，可能压低音乐' :
+            vm.huAvailable ? '车机经 ' + vm.huBackend + ' 输出（该通道无音乐时）' : '手机，或车机叠加层（测试）', '切换', a.nextOutput, 'S_OUT');
+        setRow(cv, t, R(2), '实际红线', c.realRedline + ' rpm', '你的发动机最高转速，318d/柴油：5000', '切换', a.nextRedline, 'S_RED');
+        setRow(cv, t, R(3), '最大扭矩', c.maxTorque + ' Nm', '达到此扭矩即满负荷，318d：400 Nm', '切换', a.nextTorque, 'S_TQ');
+        setRow(cv, t, R(4), '演示 WAV', vm.exporting ? '渲染中...' : vm.exportText ? '已保存' : '30 秒，' + vm.profile.short,
+            vm.exportText || '将 active-sound-<engine>.wav 写入应用数据文件夹', '导出', a.exportWav, 'S_WAV', { busy: vm.exporting });
         const ht = vm.huTest || {};
         // 0.6.1: the old head unit test row (PCM route) makes room for the level of the CarPlay mix
-        setRow(cv, t, R(5), 'CarPlay mix level', '+' + (c.mixDb || 0) + ' dB',
-            'Engine level against the music in "Head unit via CarPlay". Follows the car volume knob', 'Change', a.nextMixLevel, 'S_HUT');
+        setRow(cv, t, R(5), 'CarPlay 混音电平', '+' + (c.mixDb || 0) + ' dB',
+            '车机 CarPlay 混音时发动机相对音乐的电平，随车机音量旋钮', '切换', a.nextMixLevel, 'S_HUT');
         cv.fillRect(EDGE + 28, TOP + 366, W - 2 * EDGE - 56, 1, withAlpha('#ffffff', 0.12));
         if (ht.lines) {
             // head unit test result in full, wrapped (source lists can be long)
@@ -210,7 +210,7 @@ function makeUi(G) {
             });
             words.slice(0, 4).forEach((ln, i) => label(cv, ln, EDGE + 28, TOP + 390 + i * 22, 16, i === 0 ? t.text : t.dim, maxW));
         } else {
-            label(cv, 'Load = torque / max torque. Engine off or no fresh rpm for 5 s: silence. Original synthesized sounds, no recordings.', EDGE + 28, TOP + 396, 17, t.dim, W - 2 * EDGE - 56);
+            label(cv, '负荷 = 扭矩/最大扭矩。熄火或 5 秒无新转速数据即静音。全部为合成音，无录音采样。', EDGE + 28, TOP + 396, 17, t.dim, W - 2 * EDGE - 56);
         }
     }
 
@@ -221,7 +221,7 @@ function makeUi(G) {
         else if (vm.page === PAGE.TUNE) drawTune(cv, t, vm, a);
         else if (vm.page === PAGE.PHONE) drawPhone(cv, t, vm, a);
         else drawSetup(cv, t, vm, a);
-        const badges = [vm.demo ? { text: 'DEMO', color: t.warn } : null, vm.audible ? { text: 'LIVE', color: '#3ddc97' } : null];
+        const badges = [vm.demo ? { text: '演示', color: t.warn } : null, vm.audible ? { text: '发声', color: '#3ddc97' } : null];
         G.frame(cv, t, TABS, vm.page, badges);
         if (vm.notice) {      // toast in the free part of the tab bar, between the tabs and the badges
             const cx = 1000, w = Math.min(640, cv.textWidth(ascii(vm.notice), 19, LIT) + 48);

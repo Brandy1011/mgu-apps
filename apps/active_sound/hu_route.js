@@ -36,7 +36,7 @@ async function list(signals, proxy, method, keys) {
     const reply = await signals.call(proxy, method, {}, TIMEOUT);
     const key = ok(reply) && keys.find((k) => Array.isArray(reply[k]));
     if (!key || reply[key].length > 256 || reply[key].some((row) => !row || typeof row !== 'object'))
-        throw new Error('AudioManager: ' + method + ' unavailable');
+        throw new Error('AudioManager：' + method + ' 不可用');
     return reply[key];
 }
 const sources = (s, p) => list(s, p, 'getListMainSources', ['listMainSources']);
@@ -70,7 +70,7 @@ class HuRoute {
         try {
             this.proxy = await Promise.race([
                 Promise.resolve().then(() => this.signals.proxy(COMMAND, '1')),
-                new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('AudioManager not reachable')), TIMEOUT); }),
+                new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('无法访问 AudioManager')), TIMEOUT); }),
             ]);
         } finally { clearTimeout(timer); }
         return this.proxy;
@@ -82,7 +82,7 @@ class HuRoute {
     async links() {
         const links = await connections(this.signals, this.proxy);
         if (links.some((c) => !id(c.sourceID) || !id(c.sinkID) || !id(linkId(c)) || c.connectionState === undefined))
-            throw new Error('AudioManager: unrecognized connection record');
+            throw new Error('AudioManager：无法识别的连接记录');
         return links;
     }
     matches(c) { return !!this.owner && linkId(c) === this.owner.id && c.sourceID === this.owner.source && c.sinkID === this.owner.sink; }
@@ -112,14 +112,14 @@ class HuRoute {
     }
     /** Connect the first usable candidate to the front speakers; resolves to its SmartX endpoint. */
     async acquire(allowed, probe) {
-        if (this.uncertain) throw new Error('BMW connect unconfirmed; restart the app after checking the media source');
+        if (this.uncertain) throw new Error('BMW 连接未确认；检查媒体音源后请重启应用');
         if (this.owner) return this.owner.device;
         this.info = { state: 'Discovering' };
         await this.ensureProxy();
         if (!allowed()) return null;
         const src = await sources(this.signals, this.proxy), snk = await sinks(this.signals, this.proxy);
         const front = snk.filter((s) => s.name === SINK);
-        if (front.length !== 1 || !id(front[0].sinkID)) throw new Error('Front media sink missing or ambiguous');
+        if (front.length !== 1 || !id(front[0].sinkID)) throw new Error('前扬声器接收端缺失或不明确');
         const sink = front[0];
         let pick = null;
         for (const c of this.candidates()) {
@@ -129,31 +129,31 @@ class HuRoute {
         if (!pick) {
             const why = this.candidates().map((c) => {
                 const rows = src.filter((s) => s.name === c.source);
-                return c.source + (rows.length === 1 ? (available(rows[0]) ? ' busy' : ' unavailable') : ' missing');
+                return c.source + (rows.length === 1 ? (available(rows[0]) ? ' 占用中' : ' 不可用') : ' 缺失');
             });
-            throw new Error('No free BMW media source: ' + why.join(', ') + ' - see Setup > Head unit test');
+            throw new Error('无空闲的 BMW 媒体音源：' + why.join(', ') + ' - 见设置 > 车机测试');
         }
         Object.assign(this.info, { source: pick.source, sourceID: pick.row.sourceID, sinkID: sink.sinkID, device: pick.device });
         const busy = (links) => links.some((c) => live(c) && !this.matches(c) && (c.sinkID === sink.sinkID || c.sourceID === pick.row.sourceID));
-        if (busy(await this.links())) throw new Error('Front speakers busy (music or another app): head-unit sound would replace it - use the phone, or stop the media');
+        if (busy(await this.links())) throw new Error('前扬声器占用中（音乐或其他应用）：车机声浪会取代它——请使用手机，或停止媒体播放');
         if (!allowed()) return null;
         this.info.state = 'Checking endpoint';
         await probe(pick.device);
         if (!allowed()) return null;
         const before = await this.links();
-        if (busy(before)) throw new Error('Front speakers became busy');
+        if (busy(before)) throw new Error('前扬声器变为占用中');
         this.info.state = 'Connecting';
         let reply;
         try { reply = await this.signals.call(this.proxy, 'connect', { sourceID: pick.row.sourceID, sinkID: sink.sinkID }, TIMEOUT); }
-        catch (_) { this.uncertain = true; throw new Error('BMW connect unconfirmed; other routes left untouched'); }
+        catch (_) { this.uncertain = true; throw new Error('BMW 连接未确认；其他通道未作改动'); }
         if (!ok(reply) || !id(reply.mainConnectionID) || before.some((c) => linkId(c) === reply.mainConnectionID))
-            throw new Error('AudioManager did not confirm a new connection');
+            throw new Error('AudioManager 未确认新连接');
         this.owner = { id: reply.mainConnectionID, source: pick.row.sourceID, sink: sink.sinkID, device: pick.device };
         for (let i = 0; i < 4; i++) {
             if (await this.check()) return pick.device;
             if (i < 3) await this.wait(180);
         }
-        throw new Error('BMW media connection did not come up');
+        throw new Error('BMW 媒体连接未建立');
     }
     async check() {
         const own = (await this.links()).find((c) => this.matches(c));
@@ -166,10 +166,10 @@ class HuRoute {
         const mid = this.owner.id;
         if ((await this.links()).some((c) => this.matches(c) && live(c))) {
             const reply = await this.signals.call(this.proxy, 'disconnect', { mainConnectionID: mid }, TIMEOUT);
-            if (!ok(reply)) throw new Error('disconnect refused');
+            if (!ok(reply)) throw new Error('断开连接被拒绝');
             for (let i = 0; i < 3; i++) {
                 if (!(await this.links()).some((c) => this.matches(c) && live(c))) break;
-                if (i === 2) throw new Error('release unconfirmed');
+                if (i === 2) throw new Error('释放未确认');
                 await this.wait(120);
             }
         }

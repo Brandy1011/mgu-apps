@@ -104,29 +104,29 @@ class OverlayOutput {
     async list(method, key) {
         const r = await this.call(this.am, method);
         const k = ok(r) && [key, 'listConnections', 'listMainConnections'].find((x) => Array.isArray(r[x]));
-        if (!k) throw new Error('AudioManager: ' + method + ' unavailable');
+        if (!k) throw new Error('AudioManager：' + method + ' 不可用');
         return r[k];
     }
     /** Start: stream server, connect, playFile. Resolves when the player was asked to play. */
     start() {
         if (this.run) return Promise.resolve(true);
         if (this._stopping) return Promise.resolve(false);      // the previous run still releases its link
-        if (this.uncertain) { this.state('error', 'Overlay connect unconfirmed earlier; restart the app'); return Promise.resolve(false); }
+        if (this.uncertain) { this.state('error', '叠加通道连接此前未确认；请重启应用'); return Promise.resolve(false); }
         const run = { t0: 0, produced: 0, res: null, server: null, timer: null, owner: null, startedAt: Date.now(), playerError: null };
         this.run = run;
         this.stats = { clients: 0, served: 0, firstByteMs: null, playerTime: null };
         return this.begin(run).then(() => true, (e) => { this.fail(run, String(e.message || e)); return false; });
     }
     async begin(run) {
-        this.state('connecting', 'Starting overlay stream');
+        this.state('connecting', '正在启动叠加流');
         await this.proxies();
         const src = await this.list('getListMainSources', 'listMainSources');
         const snk = await this.list('getListMainSinks', 'listMainSinks');
         const s = src.filter((x) => x.name === this.source), k = snk.filter((x) => x.name === SINK);
-        if (s.length !== 1 || !id(s[0].sourceID)) throw new Error(this.source + ' not found');
-        if (k.length !== 1 || !id(k[0].sinkID)) throw new Error(SINK + ' not found');
+        if (s.length !== 1 || !id(s[0].sourceID)) throw new Error(this.source + ' 未找到');
+        if (k.length !== 1 || !id(k[0].sinkID)) throw new Error(SINK + ' 未找到');
         const before = await this.list('getListMainConnections', 'listMainConnections');
-        if (before.some((c) => c.sourceID === s[0].sourceID && live(c))) throw new Error(this.source + ' is already used by another app');
+        if (before.some((c) => c.sourceID === s[0].sourceID && live(c))) throw new Error(this.source + ' 已被其他应用占用');
         run.ids = { source: s[0].sourceID, sink: k[0].sinkID };
         if (this.run !== run) return;
         // Try the inputs one after the other and keep the first one the player plays for OBSERVE_MS without
@@ -150,12 +150,12 @@ class OverlayOutput {
         const before = await this.list('getListMainConnections', 'listMainConnections');
         const own = before.find((c) => c.sourceID === run.ids.source && c.sinkID === run.ids.sink && live(c));
         if (own) { run.foreign = linkId(own); return; }       // the media app routed it already: never ours to remove
-        this.state('connecting', 'Connecting ' + this.source + ' to the front speakers');
+        this.state('connecting', '正在将 ' + this.source + ' 连接到前扬声器');
         let reply;
         try { reply = await this.call(this.am, 'connect', { sourceID: run.ids.source, sinkID: run.ids.sink }); }
-        catch (_) { this.uncertain = true; throw new Error('Overlay connect unconfirmed'); }
+        catch (_) { this.uncertain = true; throw new Error('叠加通道连接未确认'); }
         if (!ok(reply) || !id(reply.mainConnectionID) || before.some((c) => linkId(c) === reply.mainConnectionID))
-            throw new Error('AudioManager refused the overlay connection' + (reply && reply.amError ? ' (' + reply.amError + ')' : ''));
+            throw new Error('AudioManager 拒绝了叠加通道连接' + (reply && reply.amError ? ' (' + reply.amError + ')' : ''));
         run.owner = { id: reply.mainConnectionID, source: run.ids.source, sink: run.ids.sink };
     }
     async attempts(run, rep) {
@@ -170,7 +170,7 @@ class OverlayOutput {
                 rep.connection = run.owner ? run.owner.id : 'media app ' + run.foreign;
                 if (this.run !== run) return;
             }
-            this.state('connecting', 'Trying input ' + full);
+            this.state('connecting', '正在尝试输入 ' + full);
             let target;
             try {
                 if (mode === 'fifo') target = await this.openFifo(run);
@@ -233,14 +233,14 @@ class OverlayOutput {
             this.report(rep);
             this.log.info('[Active Sound] overlay attempts: ' + JSON.stringify(rep));
             this.state('playing', isFile(mode)
-                ? 'Overlay test clip plays (6 s, ' + mode + ') - see report'
-                : 'Overlay: BMW player plays the live stream (' + mode + ')');
+                ? '叠加测试片段播放中（6 秒，' + mode + '）- 见报告'
+                : '叠加通道：BMW 播放器正在播放实时流（' + mode + '）');
             this.watch(run);            // runs until stop(); start() resolves now
             return;
         }
         this.report(rep);
         this.log.info('[Active Sound] overlay attempts: ' + JSON.stringify(rep));
-        throw new Error('BMW player did not play any input (' + rep.attempts.map((a) => a.mode + ': ' + a.result).join(', ') + ')');
+        throw new Error('BMW 播放器未播放任何输入（' + rep.attempts.map((a) => a.mode + ': ' + a.result).join(', ') + '）');
     }
     /** Test clip for a file mode: { name, data } or null. wav48/wav44 are rendered, mp3/m4a are shipped. */
     async testClip(mode) {
@@ -310,7 +310,7 @@ class OverlayOutput {
         const fifo = path.join(dir, 'engine.wav');
         return new Promise((resolve, reject) => {
             this.execFile('mkfifo', ['-m', '0644', fifo], { timeout: 2000 }, (err) => {
-                if (err) return reject(new Error('mkfifo failed: ' + err.message));
+                if (err) return reject(new Error('mkfifo 失败：' + err.message));
                 run.dir = dir; run.fifo = fifo;
                 const gen = run.inputGen = (run.inputGen || 0) + 1;
                 // opening for write blocks until the player opens it for reading: do it asynchronously
@@ -363,11 +363,11 @@ class OverlayOutput {
             await this.wait(1000);
             if (this.run !== run) return;
             try {
-                if (run.playerError) throw new Error('BMW player reports a playback error' + (typeof run.playerError === 'object' ? ' ' + JSON.stringify(run.playerError).slice(0, 80) : ''));
-                if (run.clip && Date.now() - run.startedAt > 12000) throw new Error('Test clip ' + run.mode + ' played (see overlay report)');
+                if (run.playerError) throw new Error('BMW 播放器报告播放错误' + (typeof run.playerError === 'object' ? ' ' + JSON.stringify(run.playerError).slice(0, 80) : ''));
+                if (run.clip && Date.now() - run.startedAt > 12000) throw new Error('测试片段 ' + run.mode + ' 已播放（见叠加报告）');
                 if (run.owner) {
                     const links = await this.list('getListMainConnections', 'listMainConnections');
-                    if (!links.some((c) => linkId(c) === run.owner.id && live(c))) throw new Error('Overlay connection was ended by the car');
+                    if (!links.some((c) => linkId(c) === run.owner.id && live(c))) throw new Error('叠加通道连接已被车辆断开');
                 }
                 try {
                     const t = await this.player.getValue('currentItemTime', 1500);

@@ -1,8 +1,8 @@
 {
   "id": "active_sound",
-  "title": "Active Sound",
-  "description": "Active sound design: 21 synthesized engine sounds (inline-6, V8, V10, V12, rotary, boxer, six diesels incl. big rig with engine brake, electric, turbine) that follow the real engine speed and torque. Exhaust pipe model with two banks in stereo; every sound is tunable: pops, bangs, exhaust bass, rasp, resonance, turbo, blow-off, engine brake and more. Plays on the phone (QR code, through CarPlay or Bluetooth) or on head-unit ALSA where available.",
-  "version": "0.6.5",
+  "title": "主动声浪",
+  "description": "主动声浪设计：21 种合成发动机声浪（直列六缸、V8、V10、V12、转子、水平对置、六款柴油含带发动机制动的重卡、电动、涡轮），跟随真实转速与扭矩。双排气管立体声模型；每种声浪均可调校：回火、放炮、排气低频、嘶吼、共鸣、涡轮、泄压阀、发动机制动等。可在手机播放（扫码，经 CarPlay 或蓝牙），或在支持的车机 ALSA 输出。",
+  "version": "0.6.501",
   "vendor": "NamelsMissing",
   "loggingId": "OASD",
   "iconGlyph": "ASD",
@@ -10,7 +10,7 @@
   "signals": {
     "de.bmw.infotainment.entertainment.mediaplayer.MediaPlayer": {
       "_instances": ["OapGenericOverlay", "OapGenericInterrupt"],
-      "_optional": "Head-unit overlay output not available",
+      "_optional": "车机叠加输出不可用",
       "currentItemTime": "r",
       "playerState": "r",
       "playerCapabilities": "r",
@@ -19,7 +19,7 @@
     },
     "org.genivi.am.commandinterface.CommandControl": {
       "_instances": "1",
-      "_optional": "Head-unit output through a BMW media source",
+      "_optional": "经宝马媒体源的车机输出",
       "_methods": ["getListMainSources", "getListMainSinks", "getListMainConnections", "connect", "disconnect"]
     },
     "de.bmw.infotainment.vehicle.CDS": {
@@ -29,12 +29,12 @@
       "statusCarSpeed2": "rs"
     },
     "de.bmw.infotainment.vehicle.CDS2": {
-      "_optional": "Load falls back to a fixed value without acceleration",
+      "_optional": "无加速度数据时负荷用固定值",
       "statusLongitudinalAccelerationMassCenter": "rs",
       "statusLateralAccelerationMassCenter": "rs"
     },
     "de.bmw.infotainment.drivingexcitement.FES": {
-      "_optional": "Load from acceleration instead of crankshaft torque",
+      "_optional": "负荷由加速度推算而非曲轴扭矩",
       "statusActualValueTorque2": "rs"
     }
   },
@@ -42,48 +42,48 @@
     {
       "name": "MAIN",
       "kind": "canvas",
-      "title": "Active Sound",
+      "title": "主动声浪",
       "buttons": [
-        ["BTN_TOGGLE", "Sound on / off"],
-        ["BTN_NEXT", "Next engine"],
-        ["BTN_PREV", "Previous engine"],
-        ["BTN_VOLUP", "Volume +"],
-        ["BTN_VOLDN", "Volume -"],
-        ["BTN_PAGE", "Next page"],
-        ["BTN_EXPORT", "Export demo WAV"],
-        ["BTN_TUNE_RESET", "Reset tuning of this engine"],
-        ["BTN_HU_TEST", "Head unit audio test"]
+        ["BTN_TOGGLE", "声浪开/关"],
+        ["BTN_NEXT", "下一发动机"],
+        ["BTN_PREV", "上一发动机"],
+        ["BTN_VOLUP", "音量 +"],
+        ["BTN_VOLDN", "音量 -"],
+        ["BTN_PAGE", "下一页"],
+        ["BTN_EXPORT", "导出演示 WAV"],
+        ["BTN_TUNE_RESET", "重置本发动机调校"],
+        ["BTN_HU_TEST", "车机音频测试"]
       ]
     }
   ],
   "settings": [
     {
       "key": "theme",
-      "label": "Colour theme",
+      "label": "配色主题",
       "type": "choice",
       "default": "m_tricolour",
-      "options": [["m_tricolour", "M Tricolour"], ["m_red", "M Red"], ["ice", "Ice White"], ["amber", "Night Amber"]]
+      "options": [["m_tricolour", "M 三色"], ["m_red", "M 红"], ["ice", "冰白"], ["amber", "夜琥珀"]]
     },
     {
       "key": "demo",
-      "label": "Demo data (no car)",
+      "label": "演示数据（无车）",
       "type": "choice",
       "default": "auto",
-      "options": [["auto", "Show when the car does not answer (silent)"], ["on", "On, with sound (bench test)"], ["off", "Off"]]
+      "options": [["auto", "车机无响应时显示（静音）"], ["on", "开启并出声（台架测试）"], ["off", "关闭"]]
     },
     {
       "key": "layout",
-      "label": "Screen layout",
+      "label": "屏幕布局",
       "type": "choice",
       "default": "full",
-      "options": [["full", "Full screen"], ["standard", "Standard"]]
+      "options": [["full", "全屏"], ["standard", "标准"]]
     },
     {
       "key": "renderer",
-      "label": "Renderer",
+      "label": "渲染器",
       "type": "choice",
       "default": "auto",
-      "options": [["auto", "GPU 60 fps"], ["software", "Software"]]
+      "options": [["auto", "GPU 60 fps"], ["software", "软件"]]
     }
   ],
   "showRepoCredits": false

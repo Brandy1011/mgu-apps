@@ -44,7 +44,7 @@ function mag(b, f, from) {
     for (const p of E.PROFILES) {
         assert.ok(!ids.has(p.id), 'unique id ' + p.id); ids.add(p.id);
         assert.ok(p.name && p.short && p.desc && p.group, p.id + ' texts');
-        assert.ok(/^[\x20-\x7e]+$/.test(p.name + p.short + p.desc), p.id + ' ASCII only (car fonts)');
+        assert.ok(/^[\x20-\x7e\u3000-\u303f\uff00-\uffef\u4e00-\u9fff]+$/.test(p.name + p.short + p.desc + p.group), p.id + ' ASCII/CJK only (kit cjk font)');
         assert.ok(p.redline > p.idle && p.redline <= 16000, p.id + ' range');
         if (p.kind === 'pulse') {
             assert.ok(p.cyl >= 1 && (p.cycle === 1 || p.cycle === 2), p.id + ' cylinders');
@@ -102,7 +102,7 @@ function mag(b, f, from) {
     assert.ok(E.tuneKeys(truck).some((c) => c.key === 'brake'), 'diesel has engine brake');
     assert.ok(!E.tuneKeys(v8).some((c) => c.key === 'brake'), 'petrol has no engine brake');
     assert.deepStrictEqual(E.tuneKeys(ev).map((c) => c.key), ['bass', 'rasp', 'whine']);
-    assert.ok(E.TUNE.every((c) => /^[\x20-\x7e]+$/.test(c.name + c.desc)), 'tune texts ASCII');
+    assert.ok(E.TUNE.every((c) => /^[\x20-\x7e\u3000-\u303f\uff00-\uffef\u4e00-\u9fff]+$/.test(c.name + c.desc)), 'tune texts ASCII/CJK');
     assert.deepStrictEqual(E.cleanTune(v8, { pops: 1.6, brake: 2, x: 1, bass: 1, rasp: -3, turbo: 9, lope: 'a' }), { pops: 1.5, rasp: 0, turbo: 2 });
     // effective profile: 0 removes, >1 adds a missing feature, 1 = as designed
     assert.deepStrictEqual(tuneProfile(v8, {}).body, v8.body);
@@ -304,7 +304,7 @@ function repoEntry(id) { return JSON.parse(fs.readFileSync(path.join(__dirname, 
     assert.ok(!am.calls.includes('connect') && !am.calls.includes('disconnect'), 'discover never connects');
     // busy front speakers (music): refuse, never touch the foreign connection
     am = fakeAm({ frontBusy: true });
-    await assert.rejects(new HuRoute(am.signals, { wait: async () => {} }).acquire(() => true, async () => {}), /busy/);
+    await assert.rejects(new HuRoute(am.signals, { wait: async () => {} }).acquire(() => true, async () => {}), /占用中/);
     assert.ok(!am.calls.includes('connect') && am.links.length === 1);
     // free: connect, then release exactly our own connection
     am = fakeAm();
@@ -315,7 +315,7 @@ function repoEntry(id) { return JSON.parse(fs.readFileSync(path.join(__dirname, 
     assert.strictEqual(am.links.length, 0); assert.strictEqual(route.owner, null);
     // no candidate present
     am = fakeAm({ sources: ['CarPlayMedia', 'TunerMedia'] });
-    await assert.rejects(new HuRoute(am.signals, { wait: async () => {} }).acquire(() => true, async () => {}), /No free BMW media source/);
+    await assert.rejects(new HuRoute(am.signals, { wait: async () => {} }).acquire(() => true, async () => {}), /无空闲的 BMW 媒体音源/);
     // live player over the route: helper gets the endpoint, stop releases the route
     am = fakeAm();
     const spawned = [];
@@ -435,7 +435,7 @@ function fakeOverlayCar(opts) {
     assert.strictEqual(await ov.start(), true);
     assert.deepStrictEqual(report.attempts.map((a) => a.mode + ':' + a.result), ['url+link:playback error', 'url-sized:playback error', 'fifo:playback error', 'file:playing']);
     assert.ok(/FORMAT/.test(report.attempts[0].error), 'error payload recorded');
-    assert.ok(/test clip plays/.test(ov.detail), ov.detail);
+    assert.ok(/测试片段播放中/.test(ov.detail), ov.detail);
     const testFile = car.played[3]; assert.ok(fs.existsSync(testFile) && car.fileMode === 0o644, testFile);
     await ov.stop();
     assert.ok(!fs.existsSync(testFile), 'test file removed');
@@ -445,7 +445,7 @@ function fakeOverlayCar(opts) {
         testWav: async () => streamHeader(48000, 0), wait: (ms) => new Promise((r) => setTimeout(r, Math.min(ms, 50))) });
     assert.strictEqual(await ov.start(), false);
     await new Promise((r) => setTimeout(r, 150));
-    assert.ok(/did not play any input/.test(ov.detail) && report.attempts.length === 4, ov.detail);
+    assert.ok(/未播放任何输入/.test(ov.detail) && report.attempts.length === 4, ov.detail);
     assert.deepStrictEqual(car.links.map((c) => c.mainConnectionID), [7], 'own link removed after failure');
     // G21 so far: http never fetched, pipe unplayable, WAV silent. 0.5.3 default: rendered WAVs, then the
     // shipped MP3/AAC clips, PLAY pressed when the clock does not start; here only MP3 after PLAY plays
@@ -494,7 +494,7 @@ function fakeOverlayCar(opts) {
     ov = new OverlayOutput(car.signals, () => Buffer.alloc(0), { port: 0 });
     assert.strictEqual(await ov.start(), false);
     await ov.stopping;
-    assert.ok(/already used/.test(ov.detail) && !car.calls.some((c) => c[1] === 'connect'));
+    assert.ok(/已被其他应用占用/.test(ov.detail) && !car.calls.some((c) => c[1] === 'connect'));
 })().catch((e) => { console.error(e); process.exit(1); });
 
 /* ---------- WAV export ---------- */
@@ -611,13 +611,13 @@ function fakeOverlayCar(opts) {
         const ring = fs.readFileSync(path.join(run, Mix.FILE_NAME));
         let energy = 0; for (let i = 0; i < 4800 * 2; i++) energy += Math.abs(ring.readInt16LE(Mix.HEADER + i * 2));
         assert.ok(energy > 0, 'engine samples in the ring');
-        assert.ok(states.indexOf('waiting for CarPlay music') >= 0, states.join(' | '));
+        assert.ok(states.indexOf('等待 CarPlay 音乐') >= 0, states.join(' | '));
         status = { carplay: { enabled: true, filter: { mix_state: 2, mix_frames: 96000 } } };
         mix.checkHook(mix.run); await new Promise((r) => setImmediate(r));
-        assert.strictEqual(mix.detail, 'mixing into CarPlay music');
+        assert.strictEqual(mix.detail, '正在混入 CarPlay 音乐');
         status = { carplay: { enabled: false, filter: null } };
         mix.checkHook(mix.run); await new Promise((r) => setImmediate(r));
-        assert.ok(/Equalizer app/.test(mix.detail), mix.detail);
+        assert.ok(/均衡器应用/.test(mix.detail), mix.detail);
         await mix.stop();
         await new Promise((r) => setTimeout(r, 50));
         assert.strictEqual(server.status().active, false, 'stopping closes the stream (the filter fades out on the stale heartbeat)');

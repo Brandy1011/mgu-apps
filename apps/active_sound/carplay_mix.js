@@ -67,22 +67,22 @@ class CarPlayMix {
         if (this.run) return true;
         const run = this.run = { produced: 0, t0: 0, sock: null, timer: null, statusTimer: null, ready: false, buf: '' };
         this.stats.sent = 0;
-        this.state('connecting', 'Connecting to the Equalizer DSP service');
+        this.state('connecting', '正在连接均衡器 DSP 服务');
         const sock = run.sock = this.connect(path.join(this.runtime, 'mix.sock'));
         sock.on('error', (e) => this.fail(run, e.code === 'ENOENT' || e.code === 'ECONNREFUSED'
-            ? 'Equalizer DSP service 0.4.0+ not running - update it in the MGU Store' : 'DSP service: ' + e.message));
-        sock.on('close', () => { if (this.run === run) this.fail(run, 'DSP service closed the engine stream'); });
+            ? '均衡器 DSP 服务 0.4.0+ 未运行——请在 MGU 商店更新' : 'DSP 服务：' + e.message));
+        sock.on('close', () => { if (this.run === run) this.fail(run, 'DSP 服务已关闭发动机音频流'); });
         sock.on('connect', () => sock.write(JSON.stringify({ protocol: 1, format: 's16le', sampleRate: RATE, channels: 2, source: 'active_sound', gain: 1 }) + '\n'));
         sock.on('data', (d) => {
             if (run.ready) return;
             run.buf += d.toString('utf8');
             const nl = run.buf.indexOf('\n'); if (nl < 0) return;
             let r; try { r = JSON.parse(run.buf.slice(0, nl)); } catch (_) { r = null; }
-            if (!r || !r.ok) return this.fail(run, 'DSP service refused the engine stream');
+            if (!r || !r.ok) return this.fail(run, 'DSP 服务拒绝了发动机音频流');
             run.ready = true; run.t0 = this.now();
             this.pump(run);
             run.timer = setInterval(() => this.pump(run), TICK_MS);
-            this.state('playing', 'Engine stream to CarPlay filter');
+            this.state('playing', '发动机音频流已送至 CarPlay 滤波器');
             this.checkHook(run);
             run.statusTimer = setInterval(() => this.checkHook(run), STATUS_MS);
         });
@@ -109,12 +109,12 @@ class CarPlayMix {
             if (this.run !== run) return;
             const cp = st && st.carplay, f = cp && cp.filter;
             this.stats.filter = f || null;
-            const hook = !cp ? 'no CarPlay support in the DSP service'
-                : !cp.enabled ? 'switch on CarPlay in the Equalizer app (the EQ may stay flat)'
-                : !f ? 'CarPlay runs without the filter - restart the MGU or use "Activate now" in the Equalizer app'
-                : f.mix_state === undefined ? 'CarPlay filter is too old - restart the MGU after the Store update'
-                : f.mix_state === 2 ? 'mixing into CarPlay music'
-                : 'waiting for CarPlay music';
+            const hook = !cp ? 'DSP 服务不支持 CarPlay'
+                : !cp.enabled ? '请在均衡器应用中开启 CarPlay（EQ 可保持平直）'
+                : !f ? 'CarPlay 未加载滤波器运行——请重启 MGU，或在均衡器应用中使用 "Activate now"'
+                : f.mix_state === undefined ? 'CarPlay 滤波器版本过旧——商店更新后请重启 MGU'
+                : f.mix_state === 2 ? '正在混入 CarPlay 音乐'
+                : '等待 CarPlay 音乐';
             this.stats.hook = hook;
             this.state('playing', hook);
         }, () => { /* keep the last state */ });

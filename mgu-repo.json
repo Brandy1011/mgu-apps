@@ -359,8 +359,8 @@
     {
       "id": "active_sound",
       "kind": "app",
-      "title": "Active Sound",
-      "version": "0.6.5",
+      "title": "主动声浪",
+      "version": "0.6.501",
       "path": "apps/active_sound",
       "icon": "icon.png",
       "mguHmi": [
@@ -376,7 +376,7 @@
       },
       "requires": {
         "mgu-sound-net": "0.1.0",
-        "mgu-sound-pcm": "0.1.0",
+        "mgu-sound-pcm": "0.1.001",
         "mgu-equalizer-dsp": "0.4.2"
       }
     },
@@ -394,8 +394,8 @@
     {
       "id": "mgu-sound-pcm",
       "kind": "tool",
-      "title": "Active Sound PCM Output",
-      "version": "0.1.0",
+      "title": "主动声浪 PCM 输出",
+      "version": "0.1.001",
       "path": "native/sound-pcm",
       "mguHmi": [
         "ID7"

@@ -128,14 +128,14 @@ class LivePlayer {
         const ffmpeg = this.find('ffmpeg');
         if (ffmpeg) return { name: 'ffmpeg', bin: ffmpeg, args: ['-hide_banner', '-nostdin', '-loglevel', 'error', '-f', 's16le',
             '-ar', String(RATE), '-ac', '2', '-i', 'pipe:0', '-f', 'alsa', 'default'] };
-        if (this.route && this.helper && this.exists(this.helper)) return { name: 'BMW media route', bin: this.helper, args: [], route: true, lead: 40, tick: 10 };
+        if (this.route && this.helper && this.exists(this.helper)) return { name: 'BMW 媒体通道', bin: this.helper, args: [], route: true, lead: 40, tick: 10 };
         return null;
     }
     /** helper --probe <device>: negotiates the format and closes without writing. */
     probe(device) {
         return new Promise((resolve, reject) => {
             this.execFile(this.helper, ['--probe', device], { timeout: 1800, killSignal: 'SIGKILL', maxBuffer: 4096 },
-                (err, out, errText) => (err ? reject(new Error('endpoint ' + device + ': ' + (String(errText || '').trim().slice(-160) || err.message))) : resolve(String(out || ''))));
+                (err, out, errText) => (err ? reject(new Error('端点 ' + device + '：' + (String(errText || '').trim().slice(-160) || err.message))) : resolve(String(out || ''))));
         });
     }
     available() { return !!this.backend(); }
@@ -151,14 +151,14 @@ class LivePlayer {
     start() {
         if (this.run) return true;
         const b = this.backend();
-        if (!b) { this.state('unavailable', 'No audio player on this head unit: use the phone'); return false; }
+        if (!b) { this.state('unavailable', '车机无音频播放器：请使用手机'); return false; }
         const run = { b, child: null, error: '', produced: 0, t0: 0, timer: null, sink: null, filter: null, gen: ++this.gen };
         this.run = run;
         if (!b.route) { this.spawnChild(run, b.args); return true; }
-        this.state('connecting', 'Connecting a BMW media source to the front speakers');
+        this.state('connecting', '正在将 BMW 媒体音源连接到前扬声器');
         this.route.acquire(() => this.run === run, (d) => this.probe(d)).then((device) => {
             if (this.run !== run) { this.releaseRoute(); return; }
-            if (!device) return this.fail(run, 'BMW media route not available');
+            if (!device) return this.fail(run, 'BMW 媒体通道不可用');
             run.device = device;
             this.spawnChild(run, [device]);
         }, (e) => this.fail(run, String(e.message || e)));
@@ -168,7 +168,7 @@ class LivePlayer {
         const b = run.b;
         let child;
         try { child = this.spawn(b.bin, args, { stdio: ['pipe', b.route ? 'pipe' : 'ignore', 'pipe'] }); }
-        catch (e) { return this.fail(run, b.name + ' did not start: ' + e.message); }
+        catch (e) { return this.fail(run, b.name + ' 启动失败：' + e.message); }
         run.child = child; run.sink = child.stdin; run.t0 = Date.now();
         if (!b.route && this.dspClient && this.dspClient.PcmFilter) {
             try {
@@ -179,8 +179,8 @@ class LivePlayer {
                 run.sink = run.filter;
             } catch (_) { run.filter = null; run.sink = child.stdin; }
         }
-        this.state('playing', b.route ? 'Head unit: ' + (this.route.info.source || 'BMW media') + ' -> front speakers'
-            : 'Sending to ' + b.name + ' (default ALSA device; car speakers not confirmed)');
+        this.state('playing', b.route ? '车机：' + (this.route.info.source || 'BMW 媒体') + ' -> 前扬声器'
+            : '正在发送至 ' + b.name + '（默认 ALSA 设备；未确认车载扬声器）');
         if (child.stdout) {
             let line = '';
             child.stdout.on('data', (d) => {
@@ -194,11 +194,11 @@ class LivePlayer {
             });
         }
         child.stderr.on('data', (d) => { if (run.error.length < 600) run.error += d.toString('utf8'); });
-        child.on('error', (e) => this.fail(run, b.name + ': ' + e.message));
-        child.stdin.on('error', (e) => this.fail(run, 'audio stream: ' + e.message));
+        child.on('error', (e) => this.fail(run, b.name + '：' + e.message));
+        child.stdin.on('error', (e) => this.fail(run, '音频流：' + e.message));
         child.on('close', (code) => {
             if (this.run !== run) return;
-            this.fail(run, b.name + ' stopped (code ' + code + ')' + (run.error ? ': ' + run.error.trim().slice(0, 160) : ''));
+            this.fail(run, b.name + ' 已停止（代码 ' + code + '）' + (run.error ? '：' + run.error.trim().slice(0, 160) : ''));
         });
         run.timer = setInterval(() => this.pump(run), b.tick || TICK_MS);
         this.pump(run);
@@ -210,7 +210,7 @@ class LivePlayer {
         if (want > RATE / 4) { run.produced = due - RATE / 50; want = RATE / 50; }   // after a stall: resync, don't burst
         while (want > 0) {
             const n = Math.min(960, want);
-            try { run.sink.write(this.synth.renderS16(n)); } catch (e) { return this.fail(run, 'audio stream: ' + e.message); }
+            try { run.sink.write(this.synth.renderS16(n)); } catch (e) { return this.fail(run, '音频流：' + e.message); }
             run.produced += n; want -= n;
         }
     }
