@@ -1,7 +1,8 @@
 'use strict';
 /*
  * Ties the parts together: asks Spotify what is playing, gets the lyrics for
- * it, works out the line for the current position and decides whether the
+ * it (QQ Music first, LRCLIB as the fallback when QQ has no usable match),
+ * works out the line for the current position and decides whether the
  * instrument cluster may show it. No kit or HMI code here, so it runs in
  * unit tests as it does in the car.
  */
@@ -22,7 +23,10 @@ function displayable(lines) {
         withText++;
         const s = font.supported(line.text);
         if (s.readable) readable++;
-        return { t: line.t, text: s.readable ? s.text : '' };
+        const out = { t: line.t, text: s.readable ? s.text : '' };
+        // Word timings (QQ QRC) ride along for a later karaoke view.
+        if (s.readable && Array.isArray(line.words) && line.words.length) out.words = line.words;
+        return out;
     });
     return withText && readable / withText >= READABLE_SHARE ? out : null;
 }
@@ -30,7 +34,8 @@ function displayable(lines) {
 class LyricsEngine {
     constructor(parts) {
         this.spotify = parts.spotify;
-        this.lyrics = parts.lyrics;
+        this.lyrics = parts.lyrics;                 // primary source (QQ Music)
+        this.lyricsFallback = parts.lyricsFallback || null;   // LRCLIB
         this.kombi = parts.kombi;
         this.log = parts.log || console;
         this.now = parts.now || Date.now;
@@ -45,6 +50,7 @@ class LyricsEngine {
         this.errorCount = 0;
         this.lyricsFor = null;        // track key the lyrics belong to
         this.lyricsState = 'idle';    // idle | loading | synced | plain | instrumental | none | unreadable | error
+        this.lyricsSource = '';       // qq-qrc | qq-lrc | qq | lrclib | ''
         this.lines = [];
         this.timer = null;
         this.polling = false;
@@ -119,23 +125,64 @@ class LyricsEngine {
     }
     _loadLyrics(track) {
         const key = this._key(track);
-        this.lyricsFor = key; this.lyricsState = 'loading'; this.lines = [];
-        this.lyrics.get(track).then(res => {
-            if (this.lyricsFor !== key) return;   // the song changed meanwhile
+        this.lyricsFor = key; this.lyricsState = 'loading'; this.lines = []; this.lyricsSource = '';
+        // QQ first; LRCLIB only when QQ has nothing usable (no match, no
+        // lyrics, an unreadable script, or a failed request). The best
+        // non-synced answer seen wins when neither source can show lines.
+        let bestStatus = 'none', bestSource = '', primaryError = null;
+        const consider = (res, source) => {
             if (res.status === 'synced') {
                 const lines = displayable(res.lines);
-                if (lines) { this.lines = lines; this.lyricsState = 'synced'; }
-                else this.lyricsState = 'unreadable';
-            } else this.lyricsState = res.status;
-        }, error => {
+                if (lines) {
+                    this.lines = lines; this.lyricsState = 'synced';
+                    this.lyricsSource = res.source || source;
+                    return true;
+                }
+                if (bestStatus !== 'unreadable') { bestStatus = 'unreadable'; bestSource = res.source || source; }
+                return false;
+            }
+            if ((res.status === 'plain' || res.status === 'instrumental') && bestStatus === 'none') {
+                bestStatus = res.status; bestSource = res.source || source;
+            }
+            return false;
+        };
+        const finish = () => {
+            if (this.lyricsFor !== key) return;
+            this.lyricsState = bestStatus; this.lyricsSource = bestSource;
+        };
+        const fail = error => {
             if (this.lyricsFor !== key) return;
             this.lyricsState = 'error';
             this.lyricsError = String(error && (error.message || error.code) || error);
+        };
+        const tryFallback = () => {
+            if (this.lyricsFor !== key) return;   // the song changed meanwhile
+            if (!this.lyricsFallback) {
+                if (primaryError && bestStatus === 'none') fail(primaryError);
+                else finish();
+                return;
+            }
+            this.lyricsFallback.get(track).then(res => {
+                if (this.lyricsFor !== key) return;
+                if (!consider(res, 'lrclib')) finish();
+            }, error => {
+                if (bestStatus !== 'none') finish();
+                else fail(error);
+            });
+        };
+        this.lyrics.get(track).then(res => {
+            if (this.lyricsFor !== key) return;
+            if (!consider(res, 'qq')) tryFallback();
+        }, error => {
+            primaryError = error;
+            tryFallback();
         });
     }
     reloadLyrics() {
         if (!this.track) return false;
         if (this.lyrics.memory) this.lyrics.memory.delete(this._key(this.track));
+        if (this.lyricsFallback && this.lyricsFallback.memory)
+            this.lyricsFallback.memory.delete(this._key(this.track));
         this._loadLyrics(this.track);
         return true;
     }

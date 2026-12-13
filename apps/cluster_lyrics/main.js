@@ -16,16 +16,17 @@ const { setImage } = require('./kit/record');
 const font = require('./lyric_font.js');
 const lrc = require('./lrc.js');
 const { UplinkHttp } = require('./uplink_http.js');
-const { Spotify, IMPORT_NAME } = require('./spotify.js');
+const { CarNowPlaying } = require('./car_nowplaying.js');
 const { Lyrics } = require('./lrclib.js');
+const { QqLyrics } = require('./qq_lyrics.js');
 const { KombiLyrics, COLORS } = require('./kombi.js');
 const { LyricsEngine } = require('./engine.js');
 const { BackgroundStatus } = require('./background_status.js');
 const { BootControl } = require('./boot_control.js');
 
 const PAGES = ['NOW', 'SETUP', 'LOG'];
-const LYRICS_TEXT = { idle: 'waiting for a song', loading: 'loading...', synced: 'synchronised (LRCLIB)',
-    plain: 'only unsynchronised text available', instrumental: 'instrumental', none: 'not found on LRCLIB',
+const LYRICS_TEXT = { idle: 'waiting for a song', loading: 'loading...', synced: 'synchronised',
+    plain: 'only unsynchronised text available', instrumental: 'instrumental', none: 'not found (QQ Music / LRCLIB)',
     unreadable: 'in a script this display cannot draw', error: 'could not be loaded' };
 
 const IMG_HEAD = 23411, IMG_LYRICS = 23412;   // pixel image ids, unique within this app
@@ -47,10 +48,11 @@ mgu.run({
             log.info('lyrics: ' + message);
         }
         const http = new UplinkHttp(ctx.dataDir, log);
-        const spotify = new Spotify(ctx.dataDir, http, log);
-        const lyrics = new Lyrics(ctx.dataDir, http, log);
+        const spotify = new CarNowPlaying(ctx.signals, log, () => { try { engine.kick(); } catch (e) {} });
+        const lyrics = new QqLyrics(ctx.dataDir, http, log);
+        const lyricsFallback = new Lyrics(ctx.dataDir, http, log);
         const kombi = new KombiLyrics(log, { trace: (m) => note('KOMBI ' + m) });
-        const engine = new LyricsEngine({ spotify, lyrics, kombi, log });
+        const engine = new LyricsEngine({ spotify, lyrics, lyricsFallback, kombi, log });
         const car = new Car(ctx, ['speed'], { pollMs: 5000 });
         // Autostart: the process (and with it the KOMBI lyrics) runs without the app window.
         const background = new BackgroundStatus({ dir: ctx.dataDir, file: 'cluster-lyrics-background.json',
@@ -113,7 +115,7 @@ mgu.run({
                 if (r.ok) engine.kick();
             } else if (signOutArmedUntil > Date.now()) {
                 spotify.signOut();
-                const removed = lyrics.clearCache();
+                const removed = lyrics.clearCache() + lyricsFallback.clearCache();
                 signOutArmedUntil = 0;
                 notice = 'Signed out. Stored sign-in and ' + removed + ' cached lyrics removed.';
                 note('signed out; cache cleared');
@@ -138,6 +140,7 @@ mgu.run({
                 engine.setActive(mainVisible() || boot.active());
                 engine.tick();
                 const state = (engine.track ? engine.track.title : '-') + ' | lyrics=' + engine.lyricsState +
+                    (engine.lyricsSource ? '(' + engine.lyricsSource + ')' : '') +
                     ' | kombi=' + (engine.kombiReason || 'allowed') + (engine.pollError ? ' | error=' + engine.pollError : '');
                 if (state !== lastState) { lastState = state; note(state); }
                 // A 15 s heartbeat makes a running background process verifiable
@@ -149,7 +152,8 @@ mgu.run({
                     startedAutomatically: boot.startedAutomatically,
                     kombiMode: settings.get('kombiMode'),
                     signedIn: spotify.signedIn(), track: engine.track ? engine.track.title : null,
-                    lyrics: engine.lyricsState, kombi: engine.kombiReason || 'allowed',
+                    lyrics: engine.lyricsState, lyricsSource: engine.lyricsSource || '',
+                    kombi: engine.kombiReason || 'allowed',
                     rendererReady: renderStatus.ready, rendererMapState: renderStatus.map.state,
                     pollError: engine.pollError || '', demoSpeed: !!d.demo,
                     heartbeat15s: Math.floor(Date.now() / 15000) });
@@ -246,7 +250,7 @@ mgu.run({
             cv.text('On a PC run:  python3 tools/spotify_login.py <your client id>   (needs Spotify Premium and your own app', 80, 202, 18, t.dim, { literal: true });
             cv.text('at developer.spotify.com with redirect URI http://127.0.0.1:8898/callback).', 80, 226, 18, t.dim, { literal: true });
             cv.text('Copy ' + IMPORT_NAME + ' to a USB stick, plug it in and press "Import from USB".', 80, 250, 18, t.dim, { literal: true });
-            cv.text('3  Lyrics source: LRCLIB (lrclib.net) - synchronised lyrics exist for many, not all songs.', 48, 296, 23, t.text, { literal: true });
+            cv.text('3  Lyrics sources: QQ Music first, LRCLIB (lrclib.net) as fallback - many, not all songs.', 48, 296, 23, t.text, { literal: true });
             const cluster = !settings.get('kombiOn') ? 'switched off (button "KOMBI lyrics")' : !k.ready ? 'cluster-render not connected' :
                 !k.supported ? 'map window ' + JSON.stringify(k.mapSize) + ' not supported' : 'renderer ready, map window ' + (k.map.state || 'idle');
             cv.text('4  Instrument cluster: ' + cluster, 48, 342, 23, settings.get('kombiOn') && k.supported ? ok : t.text, { literal: true });

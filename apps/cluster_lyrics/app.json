@@ -1,8 +1,8 @@
 {
   "id": "cluster_lyrics",
-  "title": "Cluster Lyrics",
+  "title": "仪表歌词",
   "description": "Shows the synchronised lyrics of the song playing on your Spotify account, optionally in the instrument cluster's map window with a compact overlay for Waze coexistence.",
-  "version": "0.1.5",
+  "version": "0.1.501",
   "mguInternet": true,
   "vendor": "custom",
   "loggingId": "OCL1",
@@ -10,7 +10,10 @@
   "signals": {
     "de.bmw.infotainment.vehicle.Vehicle2": {
       "statusCarSpeed2": "rs"
-    }
+    },
+    "de.bmw.infotainment.a4a.carplay.CarPlayManager": "*",
+    "de.bmw.infotainment.entertainment.mediaplayer.MediaPlayer": "*",
+    "de.bmw.infotainment.hmi.hmimediastate.HmiMediaState": "*"
   },
   "screens": [
     {
@@ -42,7 +45,7 @@
       "key": "kombiOn",
       "label": "Show lyrics in the instrument cluster (works without the menu)",
       "type": "bool",
-      "default": false
+      "default": true
     },
     {
       "key": "autoStartOnBoot",
@@ -54,7 +57,7 @@
       "key": "kombiMode",
       "label": "When lyrics may be shown",
       "type": "choice",
-      "default": "parked",
+      "default": "always",
       "options": [
         [
           "parked",
@@ -76,7 +79,7 @@
       "key": "layoutMode",
       "label": "KOMBI display: lyrics only or together with Waze",
       "type": "choice",
-      "default": "exclusive",
+      "default": "withWaze",
       "options": [
         [
           "exclusive",

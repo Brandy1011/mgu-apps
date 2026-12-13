@@ -4,7 +4,7 @@
  *
  * The head unit's own resolver points at 127.0.0.1 and does not resolve public
  * names, so each host is resolved against the DNS servers of this app's own
- * uplink lease (same approach as MGU Video Hub's uplink.js). Only the three
+ * uplink lease (same approach as MGU Video Hub's uplink.js). Only the five
  * hosts this app needs can be reached, only on port 443, only at public IPv4
  * addresses, and TLS certificates are always verified against the host name.
  */
@@ -15,7 +15,7 @@ const net = require('net');
 const path = require('path');
 
 const SYSTEM_LEASE = '/run/mgu-uplink/lease.json';
-const HOSTS = ['accounts.spotify.com', 'api.spotify.com', 'lrclib.net'];
+const HOSTS = ['accounts.spotify.com', 'api.spotify.com', 'lrclib.net', 'c.y.qq.com', 'u.y.qq.com'];
 const TIMEOUT_MS = 9000;
 const MAX_BODY = 512 * 1024;
 const DNS_TTL_MS = 5 * 60 * 1000;

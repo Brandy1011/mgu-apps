@@ -11,6 +11,8 @@ const font = require(path.join(APP, 'lyric_font.js'));
 const { UplinkHttp, publicIpv4 } = require(path.join(APP, 'uplink_http.js'));
 const { Spotify, positionAt, validImport, IMPORT_NAME } = require(path.join(APP, 'spotify.js'));
 const { Lyrics, plainTitle } = require(path.join(APP, 'lrclib.js'));
+const { QqLyrics, normalize, matchSongs, parseQrc, decryptQrcHex, extractQrcText } =
+    require(path.join(APP, 'qq_lyrics.js'));
 const K = require(path.join(APP, 'kombi.js'));
 const { LyricsEngine, displayable } = require(path.join(APP, 'engine.js'));
 const { BootControl } = require(path.join(APP, 'boot_control.js'));
@@ -59,7 +61,8 @@ function testFont() {
     const s = font.supported('Über  den Wolken – „Frei“');
     assert.strictEqual(s.text, 'Über den Wolken – „Frei“');
     assert.ok(s.readable && s.missing === 0);
-    assert.strictEqual(font.supported('日本語').readable, false);
+    assert.ok(font.supported('日本語').readable);   // kanji now in the CJK atlas
+    assert.ok(font.supported('牡丹亭浅影阿').readable);
     assert.ok(font.supported('Привет').readable);
     assert.ok(font.measure('bold', 'WW', 56) > font.measure('bold', 'ii', 56));
     assert.ok(Math.abs(font.measure('bold', 'Test', 28) * 2 - font.measure('bold', 'Test', 56)) < 0.001);
@@ -107,6 +110,12 @@ async function testUplink() {
     dnsAnswer = '192.168.0.10';
     await rejects(http.request({ host: 'lrclib.net', path: '/api/get' }), 'DNS');
     assert.strictEqual(calls.length, 2);
+    // The QQ Music hosts are whitelisted; lookalikes are not.
+    dnsAnswer = '35.186.224.24';
+    assert.strictEqual((await http.request({ host: 'c.y.qq.com', path: '/soso/fcgi-bin/search_for_qq_cp?w=x' })).status, 200);
+    assert.strictEqual((await http.request({ method: 'POST', host: 'u.y.qq.com', path: '/cgi-bin/musicu.fcg', body: '{}' })).status, 200);
+    await rejects(http.request({ host: 'shc.y.qq.com', path: '/' }), 'HOST_FORBIDDEN');
+    await rejects(http.request({ host: 'u.y.qq.com.evil.example', path: '/' }), 'HOST_FORBIDDEN');
 }
 
 /* ---------- Spotify ---------- */
@@ -270,6 +279,97 @@ async function testLrclib() {
     assert.ok(!fs.existsSync(path.join(dir4, 'lyrics-cache')));
 }
 
+/* ---------- QQ Music ---------- */
+// Invented QRC text, encrypted with QQ's non-standard 3DES (see qq_lyrics.js):
+// [5000,2000]Test(5000,500) line(5500,500) one(6000,1000) / [10000,2000]Second...
+const QRC_CIPHER =
+    '37EA085B9F8475B1BB671627D67549EAAB7C32F5DBBA064E6B9752E00D7391179FA8553F3ED00FF73FC9B6BAD845B64A6431EAE1EA2B' +
+    'EEC9052948B8AAF1C673CDD4C904561FC3B714B36379A48C38CAF73A8630A2A04B3E204E861895FB1A7B888B82E468890914C491C919F' +
+    'CC8C470E6F6C52E0035AC52C427F7A9203F9B3D5C4F873C051CBDD86AA42586D4371F325B4C0822A7E6DD0D5211106AAF4A48F6677A8FA50BDF61A8';
+async function testQq() {
+    // Traditional query text normalises to the Simplified search results.
+    assert.strictEqual(normalize('蘭亭序'), '兰亭序');
+    assert.strictEqual(normalize('周杰倫'), '周杰伦');
+    assert.strictEqual(normalize('淺影阿'), '浅影阿');
+    assert.strictEqual(normalize('Test Song (Live)'), 'testsonglive');
+
+    const xml = decryptQrcHex(QRC_CIPHER);
+    assert.ok(xml && xml.indexOf('LyricContent') > 0, 'QRC cipher decrypts to XML');
+    const lines = parseQrc(extractQrcText(xml));
+    assert.deepStrictEqual(lines.map(l => [l.t, l.text]), [[5000, 'Test line one'], [10000, 'Second line']]);
+    assert.deepStrictEqual(lines[0].words.map(w => [w.t, w.d, w.text]),
+        [[5000, 500, 'Test'], [5500, 500, ' line'], [6000, 1000, ' one']], 'absolute word ms kept');
+    assert.strictEqual(decryptQrcHex('not hex'), null);
+    assert.strictEqual(decryptQrcHex('AABB'), null, 'not a whole number of blocks');
+
+    // Title AND artist must match; another recording (length) is refused.
+    const track = { id: 'qqTestTrack001', title: '蘭亭序', artist: '周杰倫', artists: ['周杰倫'], durationMs: 253000 };
+    const songs = [
+        { name: '兰亭序', songmid: 'midWrongLength', singers: ['周杰伦'], intervalMs: 180000 },
+        { name: '兰亭序', songmid: 'midCover', singers: ['Someone Else'], intervalMs: 253000 },
+        { name: '兰亭序 (伴奏)', songmid: 'midBacking', singers: ['周杰伦'], intervalMs: 253000 },
+        { name: '兰亭序', songmid: 'midRight', singers: ['周杰伦'], intervalMs: 252000 },
+    ];
+    assert.deepStrictEqual(matchSongs(songs, track).map(s => s.songmid), ['midRight']);
+    assert.deepStrictEqual(matchSongs(songs, Object.assign({}, track, { artist: '浅影阿', artists: ['浅影阿'] })), [],
+        'title-only match is rejected');
+
+    let mode = 'qrc';
+    const http = fakeHttp(o => {
+        if (o.host === 'c.y.qq.com' && o.path.indexOf('/soso/fcgi-bin/search_for_qq_cp?') === 0) {
+            assert.strictEqual(o.method, 'GET');
+            return { status: 200, headers: {}, body: JSON.stringify({ code: 0, data: { song: { list: [
+                { songname: '兰亭序', songmid: 'midRight', singer: [{ name: '周杰伦' }], interval: 252 },
+            ] } } }) };
+        }
+        if (o.host === 'u.y.qq.com' && o.path === '/cgi-bin/musicu.fcg') {
+            assert.strictEqual(o.method, 'POST');
+            const body = JSON.parse(o.body);
+            assert.strictEqual(body.req_0.method, 'GetPlayLyricInfo');
+            assert.strictEqual(body.req_0.param.songMid, 'midRight');
+            assert.strictEqual(body.req_0.param.crypt, 1);
+            assert.strictEqual(body.req_0.param.qrc, 1);
+            if (mode === 'qrc')
+                return { status: 200, headers: {}, body: JSON.stringify({ code: 0,
+                    req_0: { code: 0, data: { crypt: 1, qrc: 1, lyric: QRC_CIPHER } } }) };
+            return { status: 200, headers: {}, body: JSON.stringify({ code: 0,
+                req_0: { code: 0, data: { crypt: 1, qrc: 0, lyric: '' } } }) };
+        }
+        if (o.host === 'c.y.qq.com' && o.path === '/lyric/fcgi-bin/fcg_query_lyric_new.fcg') {
+            assert.ok(o.body.indexOf('songmid=midRight') >= 0, o.body);
+            const lyric = Buffer.from('[00:05.00]Line only fallback\n[00:10.00]Second line', 'utf8').toString('base64');
+            return { status: 200, headers: {}, body: 'MusicJsonCallback(' + JSON.stringify({ lyric }) + ')' };
+        }
+        assert.fail('unexpected QQ request ' + o.host + ' ' + o.path);
+    });
+    const dir = tmp();
+    const qq = new QqLyrics(dir, http, quiet, { sleep: () => Promise.resolve() });
+    const a = await qq.get(track);
+    assert.strictEqual(a.status, 'synced');
+    assert.strictEqual(a.source, 'qq-qrc');
+    assert.strictEqual(a.lines.length, 2);
+    assert.strictEqual(a.lines[0].words.length, 3);
+    const calls = http.calls.length;
+    await qq.get(track);
+    assert.strictEqual(http.calls.length, calls, 'memory cache');
+    const again = await new QqLyrics(dir, http, quiet).get(track);
+    assert.strictEqual(again.lines.length, 2);
+    assert.strictEqual(http.calls.length, calls, 'disk cache');
+    assert.strictEqual(new QqLyrics(dir, http, quiet).clearCache(), 1);
+
+    // No usable QRC for the matched song: plain QQ line LRC is the degradation.
+    mode = 'lrc';
+    const b = await new QqLyrics(tmp(), http, quiet, { sleep: () => Promise.resolve() }).get(track);
+    assert.strictEqual(b.status, 'synced');
+    assert.strictEqual(b.source, 'qq-lrc');
+    assert.strictEqual(b.lines[0].text, 'Line only fallback');
+
+    // Nothing matches both title and artist: none, so LRCLIB gets its turn.
+    const c = await new QqLyrics(tmp(), http, quiet, { sleep: () => Promise.resolve() })
+        .get(Object.assign({}, track, { id: 'qqTestTrack002', artist: '浅影阿', artists: ['浅影阿'] }));
+    assert.strictEqual(c.status, 'none');
+}
+
 /* ---------- KOMBI layers ---------- */
 class FakeRender {
     constructor(app) { this.app = app; this.ops = []; this.layers = new Map(); this.next = 1; this.handlers = {};
@@ -410,8 +510,8 @@ function testKombi() {
     const sample = { title: 'Demo', artist: 'Artist', current: 'Àgyp ñ', next: 'Çÿg' };
     const draw = (content, pct) => K.renderFooter(content, content.next || '', '#ffffff', pct);
     const compact = draw(sample, 75);
-    assert.deepStrictEqual(compact.lines.map(l => l.size), [18, 38, 21]);
-    assert.ok(compact.rows[1] - compact.rows[0] < 150);
+    assert.deepStrictEqual(compact.lines.map(l => l.size), [33]);   // narrow bar: current line only
+    assert.ok(compact.rows[1] - compact.rows[0] <= 90);
     const note = draw({ noteOnly: true }, 75);
     assert.ok(note.rows[0] > compact.rows[0]);
     assert.strictEqual(note.surface.d[note.rows[0] * note.surface.w * 4 + 3], 0);
@@ -482,7 +582,7 @@ function testKombiWire(coexist) {
                         assert.strictEqual(layers[0].exclusive, coexist ? 0 : 1);
                         if (coexist) {
                             assert.deepStrictEqual([layers[0].x, layers[0].y, layers[0].iw, layers[0].ih],
-                                [152, 270, 784, 210]);
+                                [152, 390, 784, 90]);
                         } else {
                             assert.deepStrictEqual([layers[0].iw, layers[0].ih, layers[0].w, layers[0].h, layers[0].sampling],
                                 [16, 16, 1088, 480, 'bilinear']);
@@ -679,6 +779,85 @@ async function testEngine() {
     assert.deepStrictEqual(last(), ['release', 'switched off']);
 }
 
+/* ---------- engine: QQ first, LRCLIB fallback ---------- */
+async function testEngineFallback() {
+    const kombi = { show() {}, hide() {}, release() {} };
+    const spotify = { state: 'ready', signedIn: () => true, nowPlaying: () => Promise.resolve({ kind: 'idle' }) };
+    const track = { id: 'fallbackTrack1', title: 'Test Song', artist: 'Test Artist', durationMs: 60000 };
+    const synced = text => ({ status: 'synced', lines: lrc.parse('[00:05.00]' + text) });
+    function engineWith(primary, fallback) {
+        const e = new LyricsEngine({ spotify, lyrics: primary, lyricsFallback: fallback, kombi, log: quiet });
+        e.track = track;
+        return e;
+    }
+    const source = answer => ({ memory: new Map(), calls: 0,
+        get() { this.calls++; return answer instanceof Error ? Promise.reject(answer) : Promise.resolve(answer); } });
+
+    // QQ hit: LRCLIB is not asked.
+    let primary = source(Object.assign(synced('From QQ'), { source: 'qq-qrc' }));
+    let fallback = source(synced('From LRCLIB'));
+    let engine = engineWith(primary, fallback);
+    engine._loadLyrics(track);
+    await flush();
+    assert.strictEqual(engine.lyricsState, 'synced');
+    assert.strictEqual(engine.lines[0].text, 'From QQ');
+    assert.strictEqual(engine.lyricsSource, 'qq-qrc');
+    assert.strictEqual(fallback.calls, 0);
+
+    // QQ has no match: LRCLIB answers.
+    primary = source({ status: 'none', lines: [], source: 'qq' });
+    fallback = source(synced('From LRCLIB'));
+    engine = engineWith(primary, fallback);
+    engine._loadLyrics(track);
+    await flush();
+    assert.strictEqual(engine.lines[0].text, 'From LRCLIB');
+    assert.strictEqual(engine.lyricsSource, 'lrclib');
+
+    // QQ lyrics in a script the font cannot draw: a readable LRCLIB text wins.
+    primary = source({ status: 'synced', source: 'qq-qrc', lines: [{ t: 5000, text: '한국어 가사' }] });
+    fallback = source(synced('Readable fallback'));
+    engine = engineWith(primary, fallback);
+    engine._loadLyrics(track);
+    await flush();
+    assert.strictEqual(engine.lyricsState, 'synced');
+    assert.strictEqual(engine.lines[0].text, 'Readable fallback');
+
+    // Both unreadable / missing: the unreadable answer is reported, not "none".
+    primary = source({ status: 'synced', source: 'qq-qrc', lines: [{ t: 5000, text: '한국어 가사' }] });
+    fallback = source({ status: 'none', lines: [] });
+    engine = engineWith(primary, fallback);
+    engine._loadLyrics(track);
+    await flush();
+    assert.strictEqual(engine.lyricsState, 'unreadable');
+    assert.strictEqual(engine.lyricsSource, 'qq-qrc');
+
+    // QQ request fails: LRCLIB still gets its turn; both failing is an error.
+    primary = source(Object.assign(new Error('QQ HTTP 503'), { code: 'HTTP' }));
+    fallback = source(synced('From LRCLIB'));
+    engine = engineWith(primary, fallback);
+    engine._loadLyrics(track);
+    await flush();
+    assert.strictEqual(engine.lyricsState, 'synced');
+    primary = source(Object.assign(new Error('no uplink'), { code: 'NO_UPLINK' }));
+    fallback = source(Object.assign(new Error('no uplink'), { code: 'NO_UPLINK' }));
+    engine = engineWith(primary, fallback);
+    engine._loadLyrics(track);
+    await flush();
+    assert.strictEqual(engine.lyricsState, 'error');
+
+    // Reload clears both sources' memory.
+    primary = source({ status: 'none', lines: [] });
+    fallback = source({ status: 'none', lines: [] });
+    engine = engineWith(primary, fallback);
+    primary.memory.set(track.id, { status: 'none', lines: [] });
+    fallback.memory.set(track.id, { status: 'none', lines: [] });
+    assert.strictEqual(engine.reloadLyrics(), true);
+    assert.strictEqual(primary.memory.size, 0);
+    assert.strictEqual(fallback.memory.size, 0);
+    await flush();
+    assert.strictEqual(engine.lyricsState, 'none');
+}
+
 /* ---------- background startup / manual control ---------- */
 function testBootControl() {
     function fake(kombiOn, autoStartOnBoot) {
@@ -720,17 +899,17 @@ function testManifest() {
     assert.strictEqual(spec.mguInternet, true);
     const byKey = {};
     spec.settings.forEach(s => { byKey[s.key] = s; });
-    assert.strictEqual(byKey.kombiOn.default, false, 'nothing reaches the cluster until switched on');
+    assert.strictEqual(byKey.kombiOn.default, true, 'brandy: on by default');
     assert.strictEqual(spec.mguAppStartType, 'autostart', 'native package start mode');
     assert.strictEqual(byKey.autoStartOnBoot.default, true, 'resume preference defaults to On');
-    assert.strictEqual(byKey.kombiMode.default, 'parked');
+    assert.strictEqual(byKey.kombiMode.default, 'always');
     assert.strictEqual(byKey.takeOverBmwMap.default, false);
-    assert.strictEqual(byKey.layoutMode.default, 'exclusive');
+    assert.strictEqual(byKey.layoutMode.default, 'withWaze');
     assert.ok(byKey.layoutMode.options.some(o => o[0] === 'withWaze'));
     assert.strictEqual(byKey.kombiFontPct.default, 75);
     assert.ok(byKey.kombiFontPct.steps.indexOf(50) >= 0 && byKey.kombiFontPct.steps.indexOf(120) >= 0);
     assert.ok(byKey.offsetMs.steps.indexOf(0) >= 0);
-    assert.deepStrictEqual(Object.keys(spec.signals), ['de.bmw.infotainment.vehicle.Vehicle2']);
+    assert.ok(Object.keys(spec.signals).length >= 4, 'car media signals declared');
     const repo = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'mgu-repo.json'), 'utf8'));
     const entry = repo.components.find(c => c.id === 'cluster_lyrics');
     assert.ok(entry, 'listed in mgu-repo.json');
@@ -749,11 +928,13 @@ function testManifest() {
     await testUplink();
     await testSpotify();
     await testLrclib();
+    await testQq();
     testKombi();
     await testKombiWire(false);
     await testKombiWire(true);
     await testEngine();
+    await testEngineFallback();
     testBootControl();
     testManifest();
-    console.log('Cluster Lyrics: LRC, font, uplink, Spotify, LRCLIB, KOMBI layers, engine and manifest OK');
+    console.log('Cluster Lyrics: LRC, font, uplink, Spotify, LRCLIB, QQ, KOMBI layers, engine and manifest OK');
 })().catch(e => { console.error(e); process.exit(1); });

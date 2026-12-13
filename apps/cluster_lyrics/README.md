@@ -50,8 +50,8 @@ inspect the renderer and lyric states as well. The **Log** page shows the sessio
 | Part | Source | Notes |
 |---|---|---|
 | What is playing, and the position in the song | Spotify Web API, `GET /v1/me/player/currently-playing` | Read-only. Asked every 4 s while a song plays, every 8 s otherwise, and only while the app's screen is open or cluster lyrics are switched on. |
-| Lyrics with time stamps | [LRCLIB](https://lrclib.net) | Spotify's API does not hand out lyrics. LRCLIB is a free community database: many songs have synchronised lyrics, some have none. Only title, artist, album and length are sent. |
-| Internet | MGU Store uplink (`"mguInternet": true`) | Same mechanism as MGU Video Hub. Only `accounts.spotify.com`, `api.spotify.com` and `lrclib.net` can be reached, on port 443, with certificate checks. |
+| Lyrics with time stamps | QQ Music, then [LRCLIB](https://lrclib.net) | Spotify's API does not hand out lyrics. QQ Music is asked first (search on `c.y.qq.com`, word-timed QRC lyrics from `u.y.qq.com`, degraded to lines; a result counts only when title and artist both match); LRCLIB, a free community database, is the fallback. Only title, artist, album and length are sent. |
+| Internet | MGU Store uplink (`"mguInternet": true`) | Same mechanism as MGU Video Hub. Only `accounts.spotify.com`, `api.spotify.com`, `lrclib.net`, `c.y.qq.com` and `u.y.qq.com` can be reached, on port 443, with certificate checks. |
 | Cluster display | `cluster-render`, target `map` (1088x480) | Lyrics only uses an opaque exclusive background and separate text layers. Lyrics + Waze uses one non-exclusive image layer with a compact translucent footer. Its background follows the actual rendered glyphs, including accents and descenders. |
 
 When the lyrics are hidden (song paused, nothing playing, vehicle moving in standstill mode, switch off), the
@@ -172,7 +172,7 @@ switch **KOMBI lyrics** on and take a photo of the cluster and of the **Log** pa
 
 - `main.js`: pages, buttons, settings.
 - `engine.js`: polling, line timing, the rule for when the cluster may show text.
-- `spotify.js`, `lrclib.js`, `uplink_http.js`: the three network parts.
+- `spotify.js`, `qq_lyrics.js`, `lrclib.js`, `uplink_http.js`: the network parts.
 - `lrc.js`: LRC parsing, timing, wrapping.
 - `kombi.js`, `cluster_render_client.js`: cluster layers (client from `robertnisipeanu/idrive-apps`, MPL-2.0).
 - `lyric_font.js`, `lyric_font_data.js`: text with umlauts/accents/Cyrillic (DejaVu Sans, baked by

@@ -12,11 +12,20 @@ const zlib = require('zlib');
 const DATA = require('./lyric_font_data.js');
 
 const faces = Object.create(null);
+function unpackAlpha(f) { // 4-bit packed alpha, two pixels per byte
+    const packed = zlib.inflateSync(Buffer.from(f.alpha, 'base64'));
+    const out = Buffer.alloc(f.atlasW * f.atlasH);
+    for (let i = 0; i < out.length; i++) {
+        const b = packed[i >> 1] || 0;
+        out[i] = ((i & 1) ? (b & 15) : (b >> 4)) * 17;
+    }
+    return out;
+}
 function face(name) {
     if (faces[name]) return faces[name];
     const f = DATA[name] || DATA.regular;
     faces[name] = { size: f.size, ascent: f.ascent, descent: f.descent, atlasW: f.atlasW, atlasH: f.atlasH,
-        glyphs: f.glyphs, alpha: zlib.inflateSync(Buffer.from(f.alpha, 'base64')) };
+        glyphs: f.glyphs, alpha: unpackAlpha(f) };
     return faces[name];
 }
 const FOLD = { 0x2010: 0x2D, 0x2011: 0x2D, 0x2012: 0x2013, 0x2015: 0x2014, 0x2032: 0x27, 0x2033: 0x22,

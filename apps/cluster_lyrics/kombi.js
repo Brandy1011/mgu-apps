@@ -19,8 +19,8 @@ const FULL_LAYOUT = {
 // Keep a fixed texture in the existing Waze footer region. Transparent rows
 // let the painted background grow and shrink without remaking the layer.
 const WAZE_LAYOUT = {
-    coexist: true, bg: { x: 152, y: 270, w: 784, h: 210 },
-    headSizes: [18, 16, 14], curSizes: [50, 43, 35, 30], nextSizes: [28, 25, 22]
+    coexist: true, bg: { x: 152, y: 390, w: 784, h: 90 },
+    headSizes: [18, 16, 14], curSizes: [44, 38, 32, 26], nextSizes: [28, 25, 22]
 };
 function fontSizePct(value) {
     const n = Number(value);
@@ -118,21 +118,14 @@ function renderHead(title, artist) {
 
 function renderFooter(content, next, color, pct) {
     const layout = WAZE_LAYOUT, bg = layout.bg;
-    const lines = [];
-    if (!content.noteOnly) {
-        const header = fitHeader(content.title || '', content.artist || '', bg.w, layout.headSizes);
-        lines.push(...fitLines(header, 'regular', bg.w, 1, layout.headSizes)
-            .map(line => Object.assign(line, { color: HEAD_COLOR })));
-    }
-    const nextLines = content.noteOnly ? [] :
-        fitLines(next, 'regular', bg.w, 1, scaleSizes(layout.nextSizes, pct))
-            .map(line => Object.assign(line, { color: DIM }));
+    const lines = [];   // narrow bar over the card stream: current line only
+    const nextLines = [];
     const gap = 4, padding = 6;
     const note = content.noteOnly || content.gap || !content.current;
     const remaining = bg.h - 2 * padding - (lines.length + nextLines.length) * gap -
         lines.concat(nextLines).reduce((h, line) => h + line.bottom - line.top, 0);
     const current = note ? noteLine(pct).map(line => Object.assign(line, { color: DIM })) :
-        fitHeight(content.current, bg.w, scaleSizes(layout.curSizes, pct), remaining, gap);
+        fitLines(content.current, 'bold', bg.w, 1, scaleSizes(layout.curSizes, Math.min(pct, 100)));
     lines.push(...current, ...nextLines);
     const height = stackHeight(lines, gap) + 2 * padding;
     const width = content.noteOnly ? 80 : bg.w;
