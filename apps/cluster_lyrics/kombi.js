@@ -29,7 +29,26 @@ function fontSizePct(value) {
 function scaleSizes(sizes, pct) { return sizes.map(n => Math.max(12, Math.round(n * fontSizePct(pct) / 100))); }
 const MIN_REDRAW_MS = 350;
 const COLORS = { white: '#f4f7fa', green: '#3ddc84', amber: '#ffb347', blue: '#6cb8ff', yellow: '#ffe14d', pink: '#ff8fb3' };
-const BG_COLORS = { black: [0, 0, 0], darkblue: [16, 42, 78], darkgray: [52, 58, 66] };
+const BG_COLORS = { black: [0, 0, 0], darkblue: [20, 58, 110], darkgray: [70, 78, 90] };
+const BG_OPACITY_DEFAULT = 90;
+function bgOpacityPct(value) {
+    // A missing/blank saved value must not become 0 (Number(null) === 0):
+    // that silently made the bar fully transparent on the car.
+    if (value === null || value === undefined || value === '') return BG_OPACITY_DEFAULT;
+    const n = Number(value);
+    return Number.isFinite(n) ? Math.max(0, Math.min(100, n)) : BG_OPACITY_DEFAULT;
+}
+function fillRect(surface, x, y, w, h, rgba) {
+    // Explicit per-pixel fill: Buffer.fill(patternBuffer) was the only such
+    // use in the repo and is not relied on for the head unit's Node 8.
+    for (let row = y; row < y + h; row++) {
+        let i = (row * surface.w + x) * 4;
+        for (let col = 0; col < w; col++, i += 4) {
+            surface.d[i] = rgba[0]; surface.d[i + 1] = rgba[1];
+            surface.d[i + 2] = rgba[2]; surface.d[i + 3] = rgba[3];
+        }
+    }
+}
 const DIM = '#c5d0db', HEAD_COLOR = '#b8c4d0';
 
 function backgroundPixels() {
@@ -133,23 +152,15 @@ function renderFooter(content, next, color, pct, bgStyle) {
     const s = font.surface(bg.w, bg.h);
     const y = bg.h - height;
     const rgb = (bgStyle && BG_COLORS[bgStyle.color]) || BG_COLORS.black;
-    const alpha = bgStyle && Number.isFinite(Number(bgStyle.opacity)) ?
-        Math.max(0, Math.min(255, Math.round(Number(bgStyle.opacity) * 255 / 100))) : 198;
-    const black = Buffer.from([rgb[0], rgb[1], rgb[2], alpha]);
+    const alpha = Math.round(bgOpacityPct(bgStyle && bgStyle.opacity) * 255 / 100);
     const left = (bg.w - width) / 2;
-    for (let row = y; row < bg.h; row++) {
-        const offset = (row * bg.w + left) * 4;
-        s.d.fill(black, offset, offset + width * 4);
-    }
+    fillRect(s, left, y, width, bg.h - y, [rgb[0], rgb[1], rgb[2], alpha]);
     if (alpha > 0) {
         // A lighter top edge delineates the bar over a dark map, where a
         // black translucent fill alone is nearly invisible.
-        const edge = Buffer.from([Math.min(255, rgb[0] + 90), Math.min(255, rgb[1] + 90),
-            Math.min(255, rgb[2] + 90), Math.max(alpha, 200)]);
-        for (let row = y; row < Math.min(bg.h, y + 2); row++) {
-            const offset = (row * bg.w + left) * 4;
-            s.d.fill(edge, offset, offset + width * 4);
-        }
+        const edge = [Math.min(255, rgb[0] + 120), Math.min(255, rgb[1] + 120),
+            Math.min(255, rgb[2] + 120), Math.max(alpha, 230)];
+        fillRect(s, left, y, width, Math.min(3, bg.h - y), edge);
     }
     paintLines(s, lines, y + padding, gap, color);
     return { surface: s, rows: [y, bg.h], lines };
@@ -164,7 +175,7 @@ class KombiLyrics {
         this.cr = new Client('cluster_lyrics', options.socketPath);
         this.trace = options.trace || (() => {});
         this.options = { accent: 'white', showNext: true, takeOverBmwMap: false, layoutMode: 'exclusive', fontSizePct: 75,
-            barX: 0, barY: 0, bgColor: 'black', bgOpacity: 78 };
+            barX: 0, barY: 0, bgColor: 'black', bgOpacity: BG_OPACITY_DEFAULT };
         this.refs = null;            // { bg, head, cur, next } or { footer }
         this.visible = false;
         this.wanted = null;          // content asked for by show()
@@ -225,7 +236,8 @@ class KombiLyrics {
         next.fontSizePct = fontSizePct(next.fontSizePct);
         next.barX = Math.max(-152, Math.min(152, Number(next.barX) || 0));
         next.barY = Math.max(-390, Math.min(0, Number(next.barY) || 0));
-        next.bgOpacity = Number.isFinite(Number(next.bgOpacity)) ? Math.max(0, Math.min(100, Number(next.bgOpacity))) : 78;
+        next.bgColor = BG_COLORS[next.bgColor] ? next.bgColor : 'black';
+        next.bgOpacity = bgOpacityPct(next.bgOpacity);
         this.options = next;
         if (before.layoutMode !== next.layoutMode || before.barX !== next.barX || before.barY !== next.barY) {
             // Geometry and exclusivity are layer attributes: rebuild on changes.
@@ -376,4 +388,4 @@ class KombiLyrics {
 }
 
 module.exports = { KombiLyrics, renderCurrent, renderSingle, renderHead, headText, renderFooter,
-    MAP_W, MAP_H, MARGIN, TEXT_W, HEAD, CUR, NEXT, FULL_LAYOUT, WAZE_LAYOUT, COLORS, BG_COLORS };
+    MAP_W, MAP_H, MARGIN, TEXT_W, HEAD, CUR, NEXT, FULL_LAYOUT, WAZE_LAYOUT, COLORS, BG_COLORS, BG_OPACITY_DEFAULT, bgOpacityPct };

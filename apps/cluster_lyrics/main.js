@@ -91,7 +91,7 @@ mgu.run({
                 fontSizePct: Number(settings.get('kombiFontPct')) || 75,
                 barX: Number(settings.get('barX')) || 0, barY: Number(settings.get('barY')) || 0,
                 bgColor: settings.get('bgColor') || 'black',
-                bgOpacity: settings.get('bgOpacity') === undefined ? 78 : Number(settings.get('bgOpacity')) });
+                bgOpacity: settings.get('bgOpacity') });   // kombi defaults a missing/blank value to 90%, never 0
             // Without the switch the app does not even connect to the cluster renderer.
             if (on) kombi.start(); else kombi.close();
             engine.setActive(mainVisible() || on);

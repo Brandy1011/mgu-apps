@@ -656,16 +656,25 @@ function testKombi() {
     const note = draw({ noteOnly: true }, 75);
     assert.ok(note.rows[0] > compact.rows[0]);
     assert.strictEqual(note.surface.d[note.rows[0] * note.surface.w * 4 + 3], 0);
-    assert.strictEqual(note.surface.d[(note.rows[0] * note.surface.w + note.surface.w / 2) * 4 + 3], 200);   // top edge
-    assert.strictEqual(note.surface.d[((note.rows[0] + 4) * note.surface.w + note.surface.w / 2) * 4 + 3], 198);   // fill
+    assert.strictEqual(note.surface.d[(note.rows[0] * note.surface.w + note.surface.w / 2) * 4 + 3], 230);   // top edge
+    assert.strictEqual(note.surface.d[((note.rows[0] + 4) * note.surface.w + note.surface.w / 2) * 4 + 3], 230);   // fill, default 90%
     // Bar background style reaches the pixels: colour and opacity both apply.
     const pxAt = (r, dx, dy) => { const i = ((r.rows[0] + dy) * r.surface.w + dx) * 4; return [...r.surface.d.slice(i, i + 4)]; };
     const blue = K.renderFooter(sample, '', '#ff8fb3', 75, { color: 'darkblue', opacity: 100 });
-    assert.deepStrictEqual(pxAt(blue, 10, 5), [16, 42, 78, 255]);
+    assert.deepStrictEqual(pxAt(blue, 10, 5), [20, 58, 110, 255]);
     const gray = K.renderFooter(sample, '', '#ff8fb3', 75, { color: 'darkgray', opacity: 20 });
-    assert.deepStrictEqual(pxAt(gray, 10, 5), [52, 58, 66, 51]);
+    assert.deepStrictEqual(pxAt(gray, 10, 5), [70, 78, 90, 51]);
     const clear = K.renderFooter(sample, '', '#ff8fb3', 75, { color: 'black', opacity: 0 });
     assert.strictEqual(pxAt(clear, 10, 5)[3], 0);
+    // A missing/blank saved opacity must not become 0 (Number(null) === 0):
+    // that left pink text with no bar at all on the car.
+    for (const bad of [null, undefined, '', 'x']) {
+        const r = K.renderFooter(sample, '', '#ff8fb3', 75, { color: 'darkblue', opacity: bad });
+        assert.deepStrictEqual(pxAt(r, 10, 5), [20, 58, 110, 230], 'opacity ' + JSON.stringify(bad) + ' defaults to 90%');
+    }
+    assert.strictEqual(K.bgOpacityPct(0), 0, 'explicit 0 stays transparent');
+    const badColor = K.renderFooter(sample, '', '#ff8fb3', 75, { color: '深蓝', opacity: 100 });
+    assert.deepStrictEqual(pxAt(badColor, 10, 5), [0, 0, 0, 255], 'unknown colour falls back to black, bar still drawn');
     // A bg-only settings change redraws and uploads the whole footer.
     const kb = new K.KombiLyrics(quiet, { ClusterRender: FakeRender });
     kb.configure({ layoutMode: 'withWaze' });
@@ -1105,6 +1114,8 @@ function testManifest() {
     assert.strictEqual(byKey.kombiFontPct.default, 75);
     assert.ok(byKey.kombiFontPct.steps.indexOf(50) >= 0 && byKey.kombiFontPct.steps.indexOf(120) >= 0);
     assert.ok(byKey.offsetMs.steps.indexOf(0) >= 0);
+    assert.strictEqual(byKey.bgOpacity.default, 90, 'bar background visible by default');
+    assert.strictEqual(byKey.bgOpacity.reset, 1, 'saved 0/old opacity reset once to the visible default');
     assert.ok(Object.keys(spec.signals).length >= 4, 'car media signals declared');
     const repo = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'mgu-repo.json'), 'utf8'));
     const entry = repo.components.find(c => c.id === 'cluster_lyrics');
