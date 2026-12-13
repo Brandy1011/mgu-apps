@@ -36,10 +36,10 @@ function map(d, profile, cfg, now) {
     const c = Object.assign({}, DEFAULTS, cfg || {}, d && d.demo ? { realIdle: 850, realRedline: 7000, maxTorque: 580 } : {});
     now = now || Date.now();
     const out = { running: false, rpm: 0, load: 0, n: 0, reason: '', demo: !!(d && d.demo), loadSource: 'none' };
-    if (!d) { out.reason = 'No vehicle data yet'; return out; }
+    if (!d) { out.reason = '暂无车辆数据'; return out; }
     const rpmOk = num(d.rpm) && fresh(d, 'rpm', now, STALE_MS);
-    if (!rpmOk) { out.reason = 'Waiting for engine speed'; return out; }
-    if (d.rpm < RUNNING_RPM) { out.reason = 'Engine off'; return out; }
+    if (!rpmOk) { out.reason = '等待发动机转速'; return out; }
+    if (d.rpm < RUNNING_RPM) { out.reason = '发动机未启动'; return out; }
     out.running = true;
     // load
     if (num(d.torque) && fresh(d, 'torque', now, TORQUE_STALE_MS)) {

@@ -240,9 +240,9 @@ function mag(b, f, from) {
     m = M.map({ rpm: 2875, speed: 100, receivedAt: at }, ev, {}, now);
     assert.strictEqual(m.rpm, ev.redline * 0.5, 'electric follows speed');
     m = M.map({ rpm: 2000, speed: 50, torque: 200, receivedAt: { rpm: now - 6000 } }, i6, {}, now);
-    assert.ok(!m.running && /Waiting/.test(m.reason), 'stale rpm = silence');
+    assert.ok(!m.running && /等待/.test(m.reason), 'stale rpm = silence');
     m = M.map({ rpm: 0, receivedAt: at }, i6, {}, now);
-    assert.ok(!m.running && m.reason === 'Engine off', 'auto start/stop = silence');
+    assert.ok(!m.running && m.reason === '发动机未启动', 'auto start/stop = silence');
     m = M.map({ rpm: 2000, gLong: 0.15, receivedAt: { rpm: now, gLong: now } }, i6, {}, now);
     assert.strictEqual(m.loadSource, 'accel'); assert.ok(Math.abs(m.load - 0.65) < 1e-9);
     m = M.map({ rpm: 2000, demo: true }, i6, {}, now);
