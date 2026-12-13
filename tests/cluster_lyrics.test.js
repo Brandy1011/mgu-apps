@@ -675,6 +675,17 @@ function testKombi() {
     assert.strictEqual(K.bgOpacityPct(0), 0, 'explicit 0 stays transparent');
     const badColor = K.renderFooter(sample, '', '#ff8fb3', 75, { color: '深蓝', opacity: 100 });
     assert.deepStrictEqual(pxAt(badColor, 10, 5), [0, 0, 0, 255], 'unknown colour falls back to black, bar still drawn');
+    // Glass: pale fill capped at 35% opacity with a bright rim, even at 90/100%.
+    const glass = K.renderFooter(sample, '', '#ff8fb3', 75, { color: 'glass', opacity: 100 });
+    assert.deepStrictEqual(pxAt(glass, 10, 5), [190, 210, 230, 89], 'glass fill capped at 35%');
+    assert.deepStrictEqual(pxAt(glass, 10, 0), [255, 255, 255, 200], 'glass bright top rim');
+    const glassLow = K.renderFooter(sample, '', '#ff8fb3', 75, { color: 'glass', opacity: 20 });
+    assert.deepStrictEqual(pxAt(glassLow, 10, 5), [190, 210, 230, 51], 'glass respects a lower opacity');
+    // Text-only: no bar and no rim whatever the opacity; text still drawn.
+    const textOnly = K.renderFooter(sample, '', '#ff8fb3', 75, { color: 'textonly', opacity: 100 });
+    assert.strictEqual(pxAt(textOnly, 10, 5)[3], 0, 'text-only has no fill');
+    assert.strictEqual(pxAt(textOnly, 10, 0)[3], 0, 'text-only has no rim');
+    assert.ok([...textOnly.surface.d].some((v, i) => i % 4 === 3 && v > 0), 'text-only still draws text');
     // A bg-only settings change redraws and uploads the whole footer.
     const kb = new K.KombiLyrics(quiet, { ClusterRender: FakeRender });
     kb.configure({ layoutMode: 'withWaze' });

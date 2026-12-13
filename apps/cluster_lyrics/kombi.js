@@ -29,7 +29,11 @@ function fontSizePct(value) {
 function scaleSizes(sizes, pct) { return sizes.map(n => Math.max(12, Math.round(n * fontSizePct(pct) / 100))); }
 const MIN_REDRAW_MS = 350;
 const COLORS = { white: '#f4f7fa', green: '#3ddc84', amber: '#ffb347', blue: '#6cb8ff', yellow: '#ffe14d', pink: '#ff8fb3' };
-const BG_COLORS = { black: [0, 0, 0], darkblue: [20, 58, 110], darkgray: [70, 78, 90] };
+// glass: pale translucent fill with a bright rim (frosted-glass look; the
+// underlying map cannot be blurred from here). textonly: no bar at all.
+const BG_COLORS = { black: [0, 0, 0], darkblue: [20, 58, 110], darkgray: [70, 78, 90],
+    glass: [190, 210, 230], textonly: [0, 0, 0] };
+const GLASS_MAX_OPACITY = 35;
 const BG_OPACITY_DEFAULT = 90;
 function bgOpacityPct(value) {
     // A missing/blank saved value must not become 0 (Number(null) === 0):
@@ -68,9 +72,9 @@ function fitLines(text, face, width, count, sizes) {
     });
 }
 
-function paintLines(surface, lines, y, gap, color) {
+function paintLines(surface, lines, y, gap, color, dx, dy) {
     lines.forEach(line => {
-        font.draw(surface, line.face, line.text, surface.w / 2, y - line.top, line.size,
+        font.draw(surface, line.face, line.text, surface.w / 2 + (dx || 0), y - line.top + (dy || 0), line.size,
             line.color || color, { align: 'center' });
         y += line.bottom - line.top + gap;
     });
@@ -151,16 +155,34 @@ function renderFooter(content, next, color, pct, bgStyle) {
     const width = content.noteOnly ? 80 : bg.w;
     const s = font.surface(bg.w, bg.h);
     const y = bg.h - height;
-    const rgb = (bgStyle && BG_COLORS[bgStyle.color]) || BG_COLORS.black;
-    const alpha = Math.round(bgOpacityPct(bgStyle && bgStyle.opacity) * 255 / 100);
+    const style = bgStyle && BG_COLORS[bgStyle.color] ? bgStyle.color : 'black';
+    const rgb = BG_COLORS[style];
+    const opacity = bgOpacityPct(bgStyle && bgStyle.opacity);
     const left = (bg.w - width) / 2;
-    fillRect(s, left, y, width, bg.h - y, [rgb[0], rgb[1], rgb[2], alpha]);
-    if (alpha > 0) {
-        // A lighter top edge delineates the bar over a dark map, where a
-        // black translucent fill alone is nearly invisible.
-        const edge = [Math.min(255, rgb[0] + 120), Math.min(255, rgb[1] + 120),
-            Math.min(255, rgb[2] + 120), Math.max(alpha, 230)];
-        fillRect(s, left, y, width, Math.min(3, bg.h - y), edge);
+    if (style === 'textonly') {
+        // No bar: text only, with a dark offset shadow so it stays readable
+        // over a bright map.
+        paintLines(s, lines.map(line => Object.assign({}, line, { color: undefined })),
+            y + padding, gap, '#000000', 2, 2);
+    } else if (style === 'glass') {
+        // Pale fill capped at low opacity plus a bright rim, whatever the
+        // saved opacity is; a lower saved opacity still applies.
+        const alpha = Math.round(Math.min(opacity, GLASS_MAX_OPACITY) * 255 / 100);
+        fillRect(s, left, y, width, bg.h - y, [rgb[0], rgb[1], rgb[2], alpha]);
+        fillRect(s, left, y, width, Math.min(2, bg.h - y), [255, 255, 255, 200]);
+        fillRect(s, left, bg.h - 1, width, 1, [255, 255, 255, 120]);
+        fillRect(s, left, y, 1, bg.h - y, [255, 255, 255, 120]);
+        fillRect(s, left + width - 1, y, 1, bg.h - y, [255, 255, 255, 120]);
+    } else {
+        const alpha = Math.round(opacity * 255 / 100);
+        fillRect(s, left, y, width, bg.h - y, [rgb[0], rgb[1], rgb[2], alpha]);
+        if (alpha > 0) {
+            // A lighter top edge delineates the bar over a dark map, where a
+            // black translucent fill alone is nearly invisible.
+            const edge = [Math.min(255, rgb[0] + 120), Math.min(255, rgb[1] + 120),
+                Math.min(255, rgb[2] + 120), Math.max(alpha, 230)];
+            fillRect(s, left, y, width, Math.min(3, bg.h - y), edge);
+        }
     }
     paintLines(s, lines, y + padding, gap, color);
     return { surface: s, rows: [y, bg.h], lines };
