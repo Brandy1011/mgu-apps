@@ -63,6 +63,8 @@ function testFont() {
     assert.ok(s.readable && s.missing === 0);
     assert.ok(font.supported('日本語').readable);   // kanji now in the CJK atlas
     assert.ok(font.supported('牡丹亭浅影阿').readable);
+    assert.strictEqual(font.supported('瀟灑飄渺煙雨朦朧鑰匙鎖鏈鏽蝕').missing, 0); // GB2312 level-2 + Big5 traditional
+    assert.strictEqual(font.supported('繁體字裡麼這們').missing, 0);
     assert.ok(font.supported('Привет').readable);
     assert.ok(font.measure('bold', 'WW', 56) > font.measure('bold', 'ii', 56));
     assert.ok(Math.abs(font.measure('bold', 'Test', 28) * 2 - font.measure('bold', 'Test', 56)) < 0.001);
@@ -611,7 +613,7 @@ function testKombiWire(coexist) {
 /* ---------- engine ---------- */
 async function flush() { for (let i = 0; i < 6; i++) await Promise.resolve(); }
 async function testEngine() {
-    assert.strictEqual(displayable([{ t: 0, text: '日本' }, { t: 1, text: '語' }]), null);
+    assert.strictEqual(displayable([{ t: 0, text: '한국어' }, { t: 1, text: '노래' }]), null); // Hangul not in atlas
     assert.strictEqual(displayable([{ t: 0, text: 'ok' }, { t: 1, text: '' }]).length, 2);
 
     let now = 1000000;

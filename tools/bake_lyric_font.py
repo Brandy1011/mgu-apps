@@ -28,11 +28,22 @@ def codepoints():
     cps = list(range(0x20, 0x7F)) + list(range(0xA0, 0x180)) + list(range(0x400, 0x460))
     cps += [0x2013, 0x2014, 0x2018, 0x2019, 0x201A, 0x201C, 0x201D, 0x201E, 0x2022, 0x2026,
             0x2039, 0x203A, 0x20AC, 0x266A, 0x266B]
-    # GB2312 level-1 hanzi (qu 16-55) + CJK punctuation/fullwidth forms
-    for qu in range(16, 56):
+    # GB2312 level-1 + level-2 hanzi (qu 16-87, 6763 chars)
+    # + CJK punctuation/fullwidth forms
+    for qu in range(16, 88):
         for wei in range(1, 95):
             try:
                 ch = bytes([qu + 0xA0, wei + 0xA0]).decode('gb2312')
+            except UnicodeDecodeError:
+                continue
+            cps.append(ord(ch))
+    # Big5 common traditional hanzi (A440-C67E, 5401 chars; ~2073 beyond GB2312)
+    for hi in range(0xA4, 0xC7):
+        for lo in list(range(0x40, 0x7F)) + list(range(0xA1, 0xFF)):
+            if hi == 0xC6 and lo > 0x7E:
+                continue
+            try:
+                ch = bytes([hi, lo]).decode('big5')
             except UnicodeDecodeError:
                 continue
             cps.append(ord(ch))

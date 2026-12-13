@@ -12,14 +12,8 @@ const zlib = require('zlib');
 const DATA = require('./lyric_font_data.js');
 
 const faces = Object.create(null);
-function unpackAlpha(f) { // 4-bit packed alpha, two pixels per byte
-    const packed = zlib.inflateSync(Buffer.from(f.alpha, 'base64'));
-    const out = Buffer.alloc(f.atlasW * f.atlasH);
-    for (let i = 0; i < out.length; i++) {
-        const b = packed[i >> 1] || 0;
-        out[i] = ((i & 1) ? (b & 15) : (b >> 4)) * 17;
-    }
-    return out;
+function unpackAlpha(f) { // stays 4-bit packed (two pixels per byte) to halve RAM
+    return zlib.inflateSync(Buffer.from(f.alpha, 'base64'));
 }
 function face(name) {
     if (faces[name]) return faces[name];
@@ -99,7 +93,11 @@ function draw(target, name, text, x, y, size, color, opts) {
                 const sy = (py + 0.5 - dy) / scale - 0.5, iy = Math.floor(sy), fy = sy - iy;
                 for (let px = Math.max(0, Math.floor(dx)); px < x1; px++) {
                     const sx = (px + 0.5 - dx) / scale - 0.5, ix = Math.floor(sx), fx = sx - ix;
-                    const at = (xx, yy) => (xx < 0 || yy < 0 || xx >= gw || yy >= gh) ? 0 : A[(gy + yy) * AW + gx + xx];
+                    const at = (xx, yy) => {
+                        if (xx < 0 || yy < 0 || xx >= gw || yy >= gh) return 0;
+                        const i = (gy + yy) * AW + gx + xx, b = A[i >> 1] || 0;
+                        return ((i & 1) ? (b & 15) : (b >> 4)) * 17;
+                    };
                     const v = at(ix, iy) * (1 - fx) * (1 - fy) + at(ix + 1, iy) * fx * (1 - fy) +
                         at(ix, iy + 1) * (1 - fx) * fy + at(ix + 1, iy + 1) * fx * fy;
                     if (v > 0) blend(target, px, py, c, v / 255);
