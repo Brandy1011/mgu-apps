@@ -1,8 +1,8 @@
 {
   "id": "cluster_lyrics",
   "title": "仪表歌词",
-  "description": "Shows the synchronised lyrics of the song playing on your Spotify account, optionally in the instrument cluster's map window with a compact overlay for Waze coexistence.",
-  "version": "0.1.501",
+  "description": "在仪表地图窗口底部显示当前播放歌曲的同步歌词（QQ 音乐优先，LRCLIB 兜底），播放信息来自车机/CarPlay。",
+  "version": "0.1.502",
   "mguInternet": true,
   "vendor": "custom",
   "loggingId": "OCL1",
@@ -19,23 +19,23 @@
     {
       "name": "MAIN",
       "kind": "canvas",
-      "title": "Cluster Lyrics",
+      "title": "仪表歌词",
       "buttons": [
         [
           "BTN_KOMBI",
-          "KOMBI lyrics: Off"
+          "仪表歌词：关"
         ],
         [
           "BTN_PAGE",
-          "Setup"
+          "设置"
         ],
         [
           "BTN_ACTION",
-          "Reload lyrics"
+          "重新加载歌词"
         ],
         [
           "BTN_SETTINGS",
-          "Settings"
+          "设置"
         ]
       ]
     }
@@ -43,57 +43,57 @@
   "settings": [
     {
       "key": "kombiOn",
-      "label": "Show lyrics in the instrument cluster (works without the menu)",
+      "label": "在仪表显示歌词（不用打开菜单）",
       "type": "bool",
       "default": true
     },
     {
       "key": "autoStartOnBoot",
-      "label": "Autostart KOMBI lyrics when iDrive starts",
+      "label": "开机自动启动仪表歌词",
       "type": "bool",
       "default": true
     },
     {
       "key": "kombiMode",
-      "label": "When lyrics may be shown",
+      "label": "歌词显示时机",
       "type": "choice",
       "default": "always",
       "options": [
         [
           "parked",
-          "Only at a standstill"
+          "仅停车时"
         ],
         [
           "always",
-          "Also while driving"
+          "行驶中也显示"
         ]
       ]
     },
     {
       "key": "takeOverBmwMap",
-      "label": "Also replace BMW's own map (not only Waze)",
+      "label": "同时替换宝马原厂地图（不只 Waze）",
       "type": "bool",
       "default": false
     },
     {
       "key": "layoutMode",
-      "label": "KOMBI display: lyrics only or together with Waze",
+      "label": "仪表显示方式",
       "type": "choice",
       "default": "withWaze",
       "options": [
         [
           "exclusive",
-          "Lyrics only (replace map)"
+          "只显示歌词（替换地图）"
         ],
         [
           "withWaze",
-          "Lyrics + Waze map (transparent overlay)"
+          "歌词+地图（底部窄条叠加）"
         ]
       ]
     },
     {
       "key": "kombiFontPct",
-      "label": "KOMBI lyrics font size",
+      "label": "歌词字号大小",
       "type": "number",
       "default": 75,
       "unit": "%",
@@ -112,37 +112,45 @@
     },
     {
       "key": "showNext",
-      "label": "Show the next line",
+      "label": "显示下一行",
       "type": "bool",
       "default": true
     },
     {
       "key": "accent",
-      "label": "Colour of the current line",
+      "label": "字体颜色",
       "type": "choice",
       "default": "white",
       "options": [
         [
           "white",
-          "White"
+          "白色"
         ],
         [
           "green",
-          "Green"
+          "绿色"
         ],
         [
           "amber",
-          "Amber"
+          "琥珀色"
         ],
         [
           "blue",
-          "Blue"
+          "蓝色"
+        ],
+        [
+          "yellow",
+          "黄色"
+        ],
+        [
+          "pink",
+          "粉色"
         ]
       ]
     },
     {
       "key": "offsetMs",
-      "label": "Lyrics delay",
+      "label": "歌词延迟",
       "type": "number",
       "default": 0,
       "unit": "ms",
@@ -162,6 +170,78 @@
         2000,
         2500,
         3000
+      ]
+    },
+    {
+      "key": "barY",
+      "label": "上下位置（0=最底，负数上移）",
+      "type": "number",
+      "default": 0,
+      "unit": "px",
+      "steps": [
+        -360,
+        -300,
+        -240,
+        -180,
+        -120,
+        -90,
+        -60,
+        -30,
+        0
+      ]
+    },
+    {
+      "key": "barX",
+      "label": "左右位置（0=居中，负数左移）",
+      "type": "number",
+      "default": 0,
+      "unit": "px",
+      "steps": [
+        -152,
+        -114,
+        -76,
+        -38,
+        0,
+        38,
+        76,
+        114,
+        152
+      ]
+    },
+    {
+      "key": "bgColor",
+      "label": "背景颜色",
+      "type": "choice",
+      "default": "black",
+      "options": [
+        [
+          "black",
+          "黑色"
+        ],
+        [
+          "darkblue",
+          "深蓝"
+        ],
+        [
+          "darkgray",
+          "深灰"
+        ]
+      ]
+    },
+    {
+      "key": "bgOpacity",
+      "label": "背景不透明度（0=全透明）",
+      "type": "number",
+      "default": 78,
+      "unit": "%",
+      "steps": [
+        0,
+        20,
+        40,
+        60,
+        78,
+        90,
+        100
       ]
     }
   ],

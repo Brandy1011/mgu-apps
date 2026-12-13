@@ -28,8 +28,8 @@ class CarNowPlaying {
         });
     }
     signedIn() { return true; }
-    signOut() { return { ok: true, message: 'Car media source: nothing to sign out.' }; }
-    importFromUsb() { return { ok: false, message: 'Not needed: track comes from the car.' }; }
+    signOut() { return { ok: true, message: '车机播放源：无需退出登录。' }; }
+    importFromUsb() { return { ok: false, message: '不用导入：歌曲信息来自车机。' }; }
     nowPlaying() {
         const t = this.np.track();
         if (!t || !t.title) return Promise.resolve({ kind: 'none', reason: 'no car media' });

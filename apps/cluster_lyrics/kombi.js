@@ -28,7 +28,8 @@ function fontSizePct(value) {
 }
 function scaleSizes(sizes, pct) { return sizes.map(n => Math.max(12, Math.round(n * fontSizePct(pct) / 100))); }
 const MIN_REDRAW_MS = 350;
-const COLORS = { white: '#f4f7fa', green: '#3ddc84', amber: '#ffb347', blue: '#6cb8ff' };
+const COLORS = { white: '#f4f7fa', green: '#3ddc84', amber: '#ffb347', blue: '#6cb8ff', yellow: '#ffe14d', pink: '#ff8fb3' };
+const BG_COLORS = { black: [0, 0, 0], darkblue: [8, 24, 48], darkgray: [40, 44, 50] };
 const DIM = '#c5d0db', HEAD_COLOR = '#b8c4d0';
 
 function backgroundPixels() {
@@ -116,7 +117,7 @@ function renderHead(title, artist) {
     return renderSingle(fitHeader(title, artist, TEXT_W, sizes), HEAD.h, sizes, HEAD_COLOR, 'regular');
 }
 
-function renderFooter(content, next, color, pct) {
+function renderFooter(content, next, color, pct, bgStyle) {
     const layout = WAZE_LAYOUT, bg = layout.bg;
     const lines = [];   // narrow bar over the card stream: current line only
     const nextLines = [];
@@ -131,7 +132,10 @@ function renderFooter(content, next, color, pct) {
     const width = content.noteOnly ? 80 : bg.w;
     const s = font.surface(bg.w, bg.h);
     const y = bg.h - height;
-    const black = Buffer.from([0, 0, 0, 198]);
+    const rgb = (bgStyle && BG_COLORS[bgStyle.color]) || BG_COLORS.black;
+    const alpha = bgStyle && Number.isFinite(Number(bgStyle.opacity)) ?
+        Math.max(0, Math.min(255, Math.round(Number(bgStyle.opacity) * 255 / 100))) : 198;
+    const black = Buffer.from([rgb[0], rgb[1], rgb[2], alpha]);
     const left = (bg.w - width) / 2;
     for (let row = y; row < bg.h; row++) {
         const offset = (row * bg.w + left) * 4;
@@ -149,7 +153,8 @@ class KombiLyrics {
         const Client = options.ClusterRender || require('./cluster_render_client.js').ClusterRender;
         this.cr = new Client('cluster_lyrics', options.socketPath);
         this.trace = options.trace || (() => {});
-        this.options = { accent: 'white', showNext: true, takeOverBmwMap: false, layoutMode: 'exclusive', fontSizePct: 75 };
+        this.options = { accent: 'white', showNext: true, takeOverBmwMap: false, layoutMode: 'exclusive', fontSizePct: 75,
+            barX: 0, barY: 0, bgColor: 'black', bgOpacity: 78 };
         this.refs = null;            // { bg, head, cur, next } or { footer }
         this.visible = false;
         this.wanted = null;          // content asked for by show()
@@ -208,8 +213,11 @@ class KombiLyrics {
         const next = Object.assign({}, before, options);
         next.layoutMode = next.layoutMode === 'withWaze' ? 'withWaze' : 'exclusive';
         next.fontSizePct = fontSizePct(next.fontSizePct);
+        next.barX = Math.max(-152, Math.min(152, Number(next.barX) || 0));
+        next.barY = Math.max(-390, Math.min(0, Number(next.barY) || 0));
+        next.bgOpacity = Number.isFinite(Number(next.bgOpacity)) ? Math.max(0, Math.min(100, Number(next.bgOpacity))) : 78;
         this.options = next;
-        if (before.layoutMode !== next.layoutMode) {
+        if (before.layoutMode !== next.layoutMode || before.barX !== next.barX || before.barY !== next.barY) {
             // Geometry and exclusivity are layer attributes: rebuild on changes.
             const wanted = this.wanted;
             this.release('layout changed');
@@ -217,10 +225,13 @@ class KombiLyrics {
         } else {
             if (this.refs && beforeContend !== this._contend())
                 Object.keys(this.refs).forEach(k => this.cr.set(this.refs[k], { contend: this._contend() }));
-            if (before.fontSizePct !== next.fontSizePct)
+            if (before.fontSizePct !== next.fontSizePct || before.bgColor !== next.bgColor || before.bgOpacity !== next.bgOpacity) {
                 this.drawn = { head: null, cur: null, next: null, color: null };
+                this.curRows = null;
+            }
         }
-        this._apply(before.fontSizePct !== next.fontSizePct ||
+        this._apply(before.fontSizePct !== next.fontSizePct || before.bgColor !== next.bgColor ||
+            before.bgOpacity !== next.bgOpacity ||
             before.showNext !== next.showNext || before.accent !== next.accent);
     }
     /** content: { title, artist, current, next, gap } */
@@ -258,7 +269,7 @@ class KombiLyrics {
             contend: this._contend() };
         const image = (extra) => this.cr.image(Object.assign({}, common, extra));
         const refs = layout.coexist ? {
-            footer: image(Object.assign({}, bg, { exclusive: false }))
+            footer: image(Object.assign({}, bg, { x: bg.x + this.options.barX, y: bg.y + this.options.barY, exclusive: false }))
         } : {
             bg: image({ x: bg.x, y: bg.y, w: bg.w, h: bg.h, z: 0,
                 iw: 16, ih: 16, sampling: 'bilinear', exclusive: true }),
@@ -314,7 +325,7 @@ class KombiLyrics {
             changed = head !== this.drawn.head || cur !== this.drawn.cur ||
                 color !== this.drawn.color || next !== this.drawn.next;
             if (changed) {
-                const r = renderFooter(c, next, color, pct);
+                const r = renderFooter(c, next, color, pct, { color: this.options.bgColor, opacity: this.options.bgOpacity });
                 const rows = this.curRows ? [Math.min(this.curRows[0], r.rows[0]), r.rows[1]] : null;
                 if (!this._upload(this.refs.footer, r.surface, rows)) return;
                 this.curRows = r.rows;
@@ -352,4 +363,4 @@ class KombiLyrics {
 }
 
 module.exports = { KombiLyrics, renderCurrent, renderSingle, renderHead, headText, renderFooter,
-    MAP_W, MAP_H, MARGIN, TEXT_W, HEAD, CUR, NEXT, FULL_LAYOUT, WAZE_LAYOUT, COLORS };
+    MAP_W, MAP_H, MARGIN, TEXT_W, HEAD, CUR, NEXT, FULL_LAYOUT, WAZE_LAYOUT, COLORS, BG_COLORS };

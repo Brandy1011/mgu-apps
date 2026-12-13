@@ -25,9 +25,14 @@ const { BackgroundStatus } = require('./background_status.js');
 const { BootControl } = require('./boot_control.js');
 
 const PAGES = ['NOW', 'SETUP', 'LOG'];
-const LYRICS_TEXT = { idle: 'waiting for a song', loading: 'loading...', synced: 'synchronised',
-    plain: 'only unsynchronised text available', instrumental: 'instrumental', none: 'not found (QQ Music / LRCLIB)',
-    unreadable: 'in a script this display cannot draw', error: 'could not be loaded' };
+const LYRICS_TEXT = { idle: '等待歌曲', loading: '加载中…', synced: '已同步',
+    plain: '只有未同步文本', instrumental: '纯音乐', none: '未找到歌词（QQ 音乐 / LRCLIB）',
+    unreadable: '含无法显示的文字', error: '加载失败' };
+const REASON_TEXT = { 'switched off': '已关闭', 'not signed in': '无播放信息', 'nothing playing': '未在播放',
+    'paused': '已暂停', 'Spotify state too old': '播放信息过期', 'lyrics loading': '歌词加载中',
+    'no live vehicle data': '无车辆数据', 'no fresh speed signal': '车速信号过期', 'vehicle moving': '行驶中隐藏' };
+const IDLE_TEXT = { 'Waiting for Spotify': '等待播放', 'Spotify sign-in expired': '播放信息已过期',
+    'Not signed in to Spotify': '无播放信息', 'Nothing is playing': '当前没有播放' };
 
 const IMG_HEAD = 23411, IMG_LYRICS = 23412;   // pixel image ids, unique within this app
 const HEAD_W = 1180, HEAD_H = 74, BOX_W = 1480, BOX_H = 190, BOX_BG = '#0a1018';
@@ -80,17 +85,20 @@ mgu.run({
             kombi.configure({ accent: settings.get('accent'), showNext: settings.get('showNext') !== false,
                 takeOverBmwMap: !!settings.get('takeOverBmwMap'),
                 layoutMode: settings.get('layoutMode') === 'withWaze' ? 'withWaze' : 'exclusive',
-                fontSizePct: Number(settings.get('kombiFontPct')) || 75 });
+                fontSizePct: Number(settings.get('kombiFontPct')) || 75,
+                barX: Number(settings.get('barX')) || 0, barY: Number(settings.get('barY')) || 0,
+                bgColor: settings.get('bgColor') || 'black',
+                bgOpacity: settings.get('bgOpacity') === undefined ? 78 : Number(settings.get('bgOpacity')) });
             // Without the switch the app does not even connect to the cluster renderer.
             if (on) kombi.start(); else kombi.close();
             engine.setActive(mainVisible() || on);
             updateButtons();
         }
         function updateButtons() {
-            ui.text('BTN_KOMBI', 'KOMBI lyrics: ' + (boot.active() ? 'On' : 'Off'));
-            ui.text('BTN_PAGE', page === 'NOW' ? 'Setup' : page === 'SETUP' ? 'Log' : 'Now playing');
-            ui.text('BTN_ACTION', page === 'NOW' ? 'Reload lyrics' : page === 'SETUP' ? 'Import from USB' :
-                signOutArmedUntil > Date.now() ? 'Confirm sign-out' : 'Sign out');
+            ui.text('BTN_KOMBI', '仪表歌词：' + (boot.active() ? '开' : '关'));
+            ui.text('BTN_PAGE', page === 'NOW' ? '说明' : page === 'SETUP' ? '日志' : '正在播放');
+            ui.text('BTN_ACTION', page === 'NOW' ? '重新加载歌词' : page === 'SETUP' ? '从 U 盘导入' :
+                signOutArmedUntil > Date.now() ? '确认清除' : '清除缓存');
         }
         function showPage(name) {
             page = name; signOutArmedUntil = 0;
@@ -107,7 +115,7 @@ mgu.run({
         ui.onClick('BTN_PAGE', () => showPage(PAGES[(PAGES.indexOf(page) + 1) % PAGES.length]));
         ui.onClick('BTN_ACTION', () => {
             if (page === 'NOW') {
-                notice = engine.reloadLyrics() ? 'Lyrics requested again.' : 'Nothing is playing.';
+                notice = engine.reloadLyrics() ? '已重新请求歌词。' : '当前没有播放。';
             } else if (page === 'SETUP') {
                 const r = spotify.importFromUsb();
                 notice = r.message;
@@ -117,11 +125,11 @@ mgu.run({
                 spotify.signOut();
                 const removed = lyrics.clearCache() + lyricsFallback.clearCache();
                 signOutArmedUntil = 0;
-                notice = 'Signed out. Stored sign-in and ' + removed + ' cached lyrics removed.';
+                notice = '已清除 ' + removed + ' 条缓存歌词。';
                 note('signed out; cache cleared');
             } else {
                 signOutArmedUntil = Date.now() + 5000;
-                notice = 'Press again within 5 s to remove the Spotify sign-in from the car.';
+                notice = '5 秒内再按一次，清除车上缓存歌词。';
             }
             updateButtons();
         });
@@ -173,16 +181,15 @@ mgu.run({
             drawnKeys[id] = key;
         }
         function header(cv, t, badge) {
-            G.frame(cv, t, ['Cluster Lyrics'], 0, [{ text: badge }]);
+            G.frame(cv, t, ['仪表歌词'], 0, [{ text: badge }]);
         }
         function renderNow(cv, t) {
             const track = engine.track;
-            header(cv, t, !spotify.signedIn() ? 'NOT SIGNED IN' : track ? (track.playing ? 'PLAYING' : 'PAUSED') : 'IDLE');
+            header(cv, t, !spotify.signedIn() ? '无播放信息' : track ? (track.playing ? '播放中' : '已暂停') : '待机');
             if (!track) {
-                cv.text(engine.idleReason || 'Nothing is playing', 48, 150, 34, t.text, { literal: true });
-                cv.text(spotify.signedIn() ? 'Start a song in Spotify on your phone.' :
-                    'Open Setup to connect your Spotify account.', 48, 200, 22, t.dim, { literal: true });
-                if (engine.pollError) cv.text('Last error: ' + engine.pollError.slice(0, 90), 48, 250, 20, t.warn, { literal: true });
+                cv.text(IDLE_TEXT[engine.idleReason] || engine.idleReason || '当前没有播放', 48, 150, 34, t.text, { literal: true });
+                cv.text('在手机上播放歌曲（CarPlay），歌词会显示在仪表底部。', 48, 200, 22, t.dim, { literal: true });
+                if (engine.pollError) cv.text('最近错误：' + engine.pollError.slice(0, 90), 48, 250, 20, t.warn, { literal: true });
             } else {
                 // Song text needs umlauts and accents, which the kit's fonts do not have: it is drawn
                 // with this app's own font into two pixel images that change only when the text does.
@@ -196,10 +203,10 @@ mgu.run({
                 cv.image(IMG_HEAD, 48, 66, HEAD_W, HEAD_H);
                 const timing = engine.timing();
                 const pos = Math.max(0, timing.trackMs);  // real song position, NOT delayed lyric time
-                cv.text('Song ' + clock(pos) + ' / ' + clock(track.durationMs),
+                cv.text('歌曲 ' + clock(pos) + ' / ' + clock(track.durationMs),
                     1552, 98, 22, t.dim, { align: 'right', literal: true });
                 const signedDelay = (timing.delayMs > 0 ? '+' : '') + timing.delayMs + ' ms';
-                cv.text('Lyrics ' + clock(Math.max(0, timing.lyricMs)) + '  |  Delay ' + signedDelay,
+                cv.text('歌词 ' + clock(Math.max(0, timing.lyricMs)) + '  |  延迟 ' + signedDelay,
                     1552, 131, 19, timing.delayMs ? t.text : t.dim, { align: 'right', literal: true });
                 cv.fillRect(48, 156, 1504, 3, t.track);
                 if (track.durationMs) cv.fillRect(48, 156, Math.round(1504 * Math.min(1, pos / track.durationMs)), 3, t.text);
@@ -222,55 +229,53 @@ mgu.run({
                     });
                     cv.image(IMG_LYRICS, 60, 190, BOX_W, BOX_H);
                 } else {
-                    cv.text('Lyrics: ' + (LYRICS_TEXT[engine.lyricsState] || engine.lyricsState), 800, 292, 26, t.dim,
+                    cv.text('歌词：' + (LYRICS_TEXT[engine.lyricsState] || engine.lyricsState), 800, 292, 26, t.dim,
                         { align: 'center', literal: true });
                 }
             }
             const k = kombi.status();
             // "shown" only when the renderer itself reports the map window as shown.
             const shown = k.visible && k.map.state === 'shown';
-            const kombiText = !boot.active() ? 'off' : engine.kombiReason ? 'hidden - ' + engine.kombiReason :
-                !k.ready ? 'cluster-render not connected' : !k.supported ? 'map window not supported' :
-                shown ? 'shown in the map window' : 'requested - map window ' + (k.map.state || '?') +
-                    (k.map.holder ? ' (held by ' + k.map.holder + ')' : '');
-            cv.text('KOMBI: ' + kombiText, 48, 430, 21, shown ? '#2fd27a' : t.dim, { literal: true });
-            cv.text('Mode: ' + settings.display('kombiMode') + '  |  Delay: ' + settings.display('offsetMs') +
-                '  |  Internet: ' + http.status(), 48, 464, 19, t.dim, { literal: true });
+            const kombiText = !boot.active() ? '关' : engine.kombiReason ? '隐藏 - ' + (REASON_TEXT[engine.kombiReason] || engine.kombiReason) :
+                !k.ready ? '仪表渲染未连接' : !k.supported ? '地图窗口不支持' :
+                shown ? '已显示在地图窗口' : '已请求 - 地图窗口 ' + (k.map.state || '?') +
+                    (k.map.holder ? '（被 ' + k.map.holder + ' 占用）' : '');
+            cv.text('仪表：' + kombiText, 48, 430, 21, shown ? '#2fd27a' : t.dim, { literal: true });
+            cv.text('模式：' + settings.display('kombiMode') + '  |  延迟：' + settings.display('offsetMs') +
+                '  |  网络：' + http.status(), 48, 464, 19, t.dim, { literal: true });
             if (notice) cv.text(notice.slice(0, 110), 48, 498, 19, t.warn, { literal: true });
         }
         function renderSetup(cv, t) {
-            header(cv, t, spotify.signedIn() ? 'SIGNED IN' : 'SETUP');
+            header(cv, t, '说明');
             const net = http.status(), k = kombi.status();
             const ok = '#2fd27a';
-            cv.text('1  Internet (MGU Store uplink): ' + net, 48, 96, 23, net === 'ROUTED' ? ok : t.warn, { literal: true });
-            cv.text('Connect the car to your phone hotspot in MGU Store > Settings > Wi-Fi. Reinstall this app after the uplink.',
+            cv.text('1  网络（商店上行）：' + net, 48, 96, 23, net === 'ROUTED' ? ok : t.warn, { literal: true });
+            cv.text('在应用商店 > 设置 > Wi-Fi 里连手机热点；连好后重装本应用。',
                 80, 126, 18, t.dim, { literal: true });
-            const sign = spotify.state === 'ready' ? 'signed in' : spotify.state === 'reauth' ? 'sign-in expired - repeat step 2' : 'not signed in';
-            cv.text('2  Spotify: ' + sign, 48, 172, 23, spotify.state === 'ready' ? ok : t.warn, { literal: true });
-            cv.text('On a PC run:  python3 tools/spotify_login.py <your client id>   (needs Spotify Premium and your own app', 80, 202, 18, t.dim, { literal: true });
-            cv.text('at developer.spotify.com with redirect URI http://127.0.0.1:8898/callback).', 80, 226, 18, t.dim, { literal: true });
-            cv.text('Copy ' + IMPORT_NAME + ' to a USB stick, plug it in and press "Import from USB".', 80, 250, 18, t.dim, { literal: true });
-            cv.text('3  Lyrics sources: QQ Music first, LRCLIB (lrclib.net) as fallback - many, not all songs.', 48, 296, 23, t.text, { literal: true });
-            const cluster = !settings.get('kombiOn') ? 'switched off (button "KOMBI lyrics")' : !k.ready ? 'cluster-render not connected' :
-                !k.supported ? 'map window ' + JSON.stringify(k.mapSize) + ' not supported' : 'renderer ready, map window ' + (k.map.state || 'idle');
-            cv.text('4  Instrument cluster: ' + cluster, 48, 342, 23, settings.get('kombiOn') && k.supported ? ok : t.text, { literal: true });
-            cv.text('Default is "Only at a standstill". "Also while driving" is your decision: reading text takes your eyes off the road.',
-                80, 372, 18, t.dim, { literal: true });
-            if (spotify.lastError || http.lastError) cv.text('Last error: ' + String(spotify.lastError || http.lastError).slice(0, 100), 48, 430, 20, t.warn, { literal: true });
+            const sign = spotify.signedIn() ? '已收到车机播放信息' : '暂无播放信息（播放歌曲后自动获取）';
+            cv.text('2  播放信息：' + sign, 48, 172, 23, spotify.signedIn() ? ok : t.warn, { literal: true });
+            cv.text('来自车机/CarPlay，不用登录、不用 Premium。', 80, 202, 18, t.dim, { literal: true });
+            cv.text('3  歌词源：QQ 音乐优先，LRCLIB 兜底（不是每首都有）。', 48, 256, 23, t.text, { literal: true });
+            const cluster = !settings.get('kombiOn') ? '已关闭（点“仪表歌词”按钮打开）' : !k.ready ? '仪表渲染未连接' :
+                !k.supported ? '地图窗口 ' + JSON.stringify(k.mapSize) + ' 不支持' : '渲染就绪，地图窗口 ' + (k.map.state || '空闲');
+            cv.text('4  仪表：' + cluster, 48, 312, 23, settings.get('kombiOn') && k.supported ? ok : t.text, { literal: true });
+            cv.text('位置、字号、背景、字体颜色在应用设置里改，改完即时生效。',
+                80, 342, 18, t.dim, { literal: true });
+            if (spotify.lastError || http.lastError) cv.text('最近错误：' + String(spotify.lastError || http.lastError).slice(0, 100), 48, 430, 20, t.warn, { literal: true });
             if (notice) cv.text(notice.slice(0, 110), 48, 480, 21, t.warn, { literal: true });
         }
         function renderLog(cv, t) {
-            header(cv, t, 'LOG');
+            header(cv, t, '日志');
             const k = kombi.status();
-            cv.text('Renderer: ' + (k.ready ? 'connected ' + k.backend : 'offline') + '  |  map: ' + (k.map.state || '-') +
-                (k.map.holder ? ' holder=' + k.map.holder : '') + '  |  uploaded: ' + k.uploadedKb + ' KB' +
-                (k.lastRefused ? '  |  refused: ' + k.lastRefused.slice(0, 40) : ''), 48, 84, 19, t.dim, { literal: true });
-            cv.text('Autostart next boot: ' + (boot.autostartEnabled() ? 'On' : 'Off') +
-                '  |  This session: ' + (boot.active() ? 'On' : 'Off') +
-                '  |  Start reason: ' + ascii(background.startReason).slice(0, 28),
+            cv.text('渲染器：' + (k.ready ? '已连接 ' + k.backend : '离线') + '  |  地图：' + (k.map.state || '-') +
+                (k.map.holder ? ' 占用=' + k.map.holder : '') + '  |  已上传：' + k.uploadedKb + ' KB' +
+                (k.lastRefused ? '  |  被拒：' + k.lastRefused.slice(0, 40) : ''), 48, 84, 19, t.dim, { literal: true });
+            cv.text('下次开机自启：' + (boot.autostartEnabled() ? '开' : '关') +
+                '  |  本次：' + (boot.active() ? '开' : '关') +
+                '  |  启动原因：' + ascii(background.startReason).slice(0, 28),
                 48, 114, 18, t.dim, { literal: true });
             const lines = events.slice(-12);
-            if (!lines.length) cv.text('No events yet.', 48, 160, 21, t.dim, { literal: true });
+            if (!lines.length) cv.text('暂无日志。', 48, 160, 21, t.dim, { literal: true });
             lines.forEach((line, i) => {
                 cv.text(ascii(line).slice(0, 130), 48, 154 + i * 25, 18,
                     /refused|error|expired/i.test(line) ? t.warn : t.text, { literal: true });
@@ -289,7 +294,7 @@ mgu.run({
                 else renderNow(cv, t);
             } catch (e) {
                 cv.clear(t.bg);
-                cv.text('Cluster Lyrics / display error', 48, 100, 30, t.warn, { literal: true });
+                cv.text('仪表歌词 / 显示错误', 48, 100, 30, t.warn, { literal: true });
                 cv.text(String(e && e.message || e).slice(0, 100), 48, 150, 21, t.text, { literal: true });
             }
             await ui.image('MAIN_GFX', cv);
