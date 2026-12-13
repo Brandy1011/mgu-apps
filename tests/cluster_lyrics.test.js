@@ -316,6 +316,16 @@ async function testQq() {
     assert.deepStrictEqual(matchSongs(songs, Object.assign({}, track, { artist: '浅影阿', artists: ['浅影阿'] })), [],
         'title-only match is rejected');
 
+    // Bracketed stage name: Spotify credits 邓寓君(等什么君), QQ lists one side.
+    const yuanyang = { title: '鸳鸯戏', artist: '邓寓君(等什么君)', durationMs: 170000 };
+    const yySongs = [
+        { name: '鸳鸯戏', songmid: 'midStage', singers: ['等什么君'], intervalMs: 171000 },
+        { name: '鸳鸯戏', songmid: 'midReal', singers: ['邓寓君'], intervalMs: 169000 },
+        { name: '鸳鸯戏', songmid: 'midOther', singers: ['别人'], intervalMs: 170000 },
+    ];
+    assert.deepStrictEqual(matchSongs(yySongs, yuanyang).map(s => s.songmid).sort(),
+        ['midReal', 'midStage'], 'either side of the bracketed artist matches');
+
     let mode = 'qrc';
     const http = fakeHttp(o => {
         if (o.host === 'c.y.qq.com' && o.path.indexOf('/soso/fcgi-bin/search_for_qq_cp?') === 0) {

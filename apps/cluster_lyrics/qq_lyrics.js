@@ -88,6 +88,24 @@ function containsEither(a, b) {
 return!!a &&!!b && (a.indexOf(b) >= 0 || b.indexOf(a) >= 0);
 }
 
+/**
+* Artist name variants: the full string plus the parts inside and outside
+* parentheses, e.g. 邓寓君(等什么君) -> [邓寓君（等什么君）, 邓寓君, 等什么君].
+* Spotify often credits the real name with the stage name in brackets
+* while QQ lists only one of them; matching/searching with just the
+* concatenated form misses those songs.
+*/
+function artistAliases(name) {
+const s = String(name || '').trim();
+if (!s) return [];
+const out = [s];
+const inside = s.match(/[（(]([^）)]+)[）)]/g) || [];
+inside.forEach(part => out.push(part.replace(/[（()）]/g, '').trim()));
+const outside = s.replace(/[（(][^）)]*[）)]/g, '').trim();
+if (outside) out.push(outside);
+return out.filter((v, i) => v && out.indexOf(v) === i);
+}
+
 /** One QQ search result -> { name, songmid, singers, intervalMs} or null. */
 function songOf(record) {
 if (!record || typeof record!== 'object') return null;
@@ -113,6 +131,7 @@ function matchSongs(songs, track) {
 const title = normalize(plainTitle(track.title || ''));
 const fullTitle = normalize(track.title || '');
 const artists = (Array.isArray(track.artists) && track.artists.length? track.artists: [track.artist])
+.reduce((all, a) => all.concat(artistAliases(a)), [])
 .map(a => normalize(a)).filter(Boolean);
 if (!title ||!artists.length) return [];
 const durationMs = Number(track.durationMs) || 0;
@@ -126,10 +145,9 @@ if (name === title || fullName === fullTitle) titleScore = 2;
 else if (Math.min(name.length, title.length) >= 2 && containsEither(name, title) &&
 !/伴奏|纯音乐|instrumental|karaoke/i.test(song.name)) titleScore = 1;
 if (!titleScore) return;
-const singerMatch = song.singers.some(singer => {
-const s = normalize(singer);
-return artists.some(a => s === a || (Math.min(s.length, a.length) >= 2 && containsEither(s, a)));
-});
+const singerMatch = song.singers.some(singer =>
+artistAliases(singer).map(normalize).some(s =>
+artists.some(a => s === a || (Math.min(s.length, a.length) >= 2 && containsEither(s, a)))));
 if (!singerMatch) return;
 const diff = durationMs && song.intervalMs? Math.abs(song.intervalMs - durationMs): 0;
 if (durationMs && song.intervalMs && diff > DURATION_TOLERANCE_MS) return;
@@ -642,7 +660,9 @@ _fetch(track) {
 const deadline = this.now() + this.budgetMs;
 const title = plainTitle(track.title || '');
 const keywords = [];
-[title + ' ' + (track.artist || ''), title].forEach(k => {
+// Title + each artist alias first (邓寓君 / 等什么君 separately find the
+// song where the bracketed full credit does not), plain title last.
+artistAliases(track.artist).map(a => title + ' ' + a).concat([title]).forEach(k => {
 k = k.trim();
 if (k && keywords.indexOf(k) < 0) keywords.push(k);
 });
