@@ -527,7 +527,28 @@ function testKombi() {
     const note = draw({ noteOnly: true }, 75);
     assert.ok(note.rows[0] > compact.rows[0]);
     assert.strictEqual(note.surface.d[note.rows[0] * note.surface.w * 4 + 3], 0);
-    assert.strictEqual(note.surface.d[(note.rows[0] * note.surface.w + note.surface.w / 2) * 4 + 3], 198);
+    assert.strictEqual(note.surface.d[(note.rows[0] * note.surface.w + note.surface.w / 2) * 4 + 3], 200);   // top edge
+    assert.strictEqual(note.surface.d[((note.rows[0] + 4) * note.surface.w + note.surface.w / 2) * 4 + 3], 198);   // fill
+    // Bar background style reaches the pixels: colour and opacity both apply.
+    const pxAt = (r, dx, dy) => { const i = ((r.rows[0] + dy) * r.surface.w + dx) * 4; return [...r.surface.d.slice(i, i + 4)]; };
+    const blue = K.renderFooter(sample, '', '#ff8fb3', 75, { color: 'darkblue', opacity: 100 });
+    assert.deepStrictEqual(pxAt(blue, 10, 5), [16, 42, 78, 255]);
+    const gray = K.renderFooter(sample, '', '#ff8fb3', 75, { color: 'darkgray', opacity: 20 });
+    assert.deepStrictEqual(pxAt(gray, 10, 5), [52, 58, 66, 51]);
+    const clear = K.renderFooter(sample, '', '#ff8fb3', 75, { color: 'black', opacity: 0 });
+    assert.strictEqual(pxAt(clear, 10, 5)[3], 0);
+    // A bg-only settings change redraws and uploads the whole footer.
+    const kb = new K.KombiLyrics(quiet, { ClusterRender: FakeRender });
+    kb.configure({ layoutMode: 'withWaze' });
+    kb.start();
+    kb.show({ title: 'Demo', current: 'One line', gap: false });
+    kb.cr.hello('map:1088x480');
+    const beforeBg = kb.cr.ops.length;
+    kb.configure({ bgColor: 'darkgray', bgOpacity: 100 });
+    const bgUps = kb.cr.ops.slice(beforeBg).filter(o => o[0] === 'pixels');
+    assert.strictEqual(bgUps.length, 1, 'bg change uploads once');
+    assert.strictEqual(bgUps[0][2], null, 'whole footer, not a row rect');
+    kb.close();
     for (const pct of [50, 75, 120]) {
         const long = draw({ title: 'Égj '.repeat(50), current: 'Égj '.repeat(100), next: 'Çÿg '.repeat(100) }, pct);
         assert.ok(long.rows[0] >= 0);

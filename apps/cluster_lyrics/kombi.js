@@ -29,7 +29,7 @@ function fontSizePct(value) {
 function scaleSizes(sizes, pct) { return sizes.map(n => Math.max(12, Math.round(n * fontSizePct(pct) / 100))); }
 const MIN_REDRAW_MS = 350;
 const COLORS = { white: '#f4f7fa', green: '#3ddc84', amber: '#ffb347', blue: '#6cb8ff', yellow: '#ffe14d', pink: '#ff8fb3' };
-const BG_COLORS = { black: [0, 0, 0], darkblue: [8, 24, 48], darkgray: [40, 44, 50] };
+const BG_COLORS = { black: [0, 0, 0], darkblue: [16, 42, 78], darkgray: [52, 58, 66] };
 const DIM = '#c5d0db', HEAD_COLOR = '#b8c4d0';
 
 function backgroundPixels() {
@@ -121,7 +121,7 @@ function renderFooter(content, next, color, pct, bgStyle) {
     const layout = WAZE_LAYOUT, bg = layout.bg;
     const lines = [];   // narrow bar over the card stream: current line only
     const nextLines = [];
-    const gap = 4, padding = 6;
+    const gap = 4, padding = 10;
     const note = content.noteOnly || content.gap || !content.current;
     const remaining = bg.h - 2 * padding - (lines.length + nextLines.length) * gap -
         lines.concat(nextLines).reduce((h, line) => h + line.bottom - line.top, 0);
@@ -140,6 +140,16 @@ function renderFooter(content, next, color, pct, bgStyle) {
     for (let row = y; row < bg.h; row++) {
         const offset = (row * bg.w + left) * 4;
         s.d.fill(black, offset, offset + width * 4);
+    }
+    if (alpha > 0) {
+        // A lighter top edge delineates the bar over a dark map, where a
+        // black translucent fill alone is nearly invisible.
+        const edge = Buffer.from([Math.min(255, rgb[0] + 90), Math.min(255, rgb[1] + 90),
+            Math.min(255, rgb[2] + 90), Math.max(alpha, 200)]);
+        for (let row = y; row < Math.min(bg.h, y + 2); row++) {
+            const offset = (row * bg.w + left) * 4;
+            s.d.fill(edge, offset, offset + width * 4);
+        }
     }
     paintLines(s, lines, y + padding, gap, color);
     return { surface: s, rows: [y, bg.h], lines };
@@ -228,6 +238,8 @@ class KombiLyrics {
             if (before.fontSizePct !== next.fontSizePct || before.bgColor !== next.bgColor || before.bgOpacity !== next.bgOpacity) {
                 this.drawn = { head: null, cur: null, next: null, color: null };
                 this.curRows = null;
+                this._styleDirty = true;   // next footer upload goes whole, not row-rect
+                this._trace('bar style: bg=' + next.bgColor + ' opacity=' + next.bgOpacity + '% font=' + next.fontSizePct + '%');
             }
         }
         this._apply(before.fontSizePct !== next.fontSizePct || before.bgColor !== next.bgColor ||
@@ -326,8 +338,9 @@ class KombiLyrics {
                 color !== this.drawn.color || next !== this.drawn.next;
             if (changed) {
                 const r = renderFooter(c, next, color, pct, { color: this.options.bgColor, opacity: this.options.bgOpacity });
-                const rows = this.curRows ? [Math.min(this.curRows[0], r.rows[0]), r.rows[1]] : null;
+                const rows = !this._styleDirty && this.curRows ? [Math.min(this.curRows[0], r.rows[0]), r.rows[1]] : null;
                 if (!this._upload(this.refs.footer, r.surface, rows)) return;
+                this._styleDirty = false;
                 this.curRows = r.rows;
                 this.drawn = { head, cur, next, color };
             }
