@@ -1,7 +1,7 @@
 {
   "id": "mgu-sound-pcm",
   "kind": "tool",
-  "version": "0.1.001",
+  "version": "0.1.1",
   "title": "主动声浪 PCM 输出",
   "description": "主动声浪的实时 48 kHz 立体声输出，送入主动声浪已连接前扬声器的宝马媒体源 SmartX 端点",
   "mguHmi": [

@@ -2,7 +2,7 @@
   "id": "active_sound",
   "title": "主动声浪",
   "description": "主动声浪设计：21 种合成发动机声浪（直列六缸、V8、V10、V12、转子、水平对置、六款柴油含带发动机制动的重卡、电动、涡轮），跟随真实转速与扭矩。双排气管立体声模型；每种声浪均可调校：回火、放炮、排气低频、嘶吼、共鸣、涡轮、泄压阀、发动机制动等。可在手机播放（扫码，经 CarPlay 或蓝牙），或在支持的车机 ALSA 输出。",
-  "version": "0.6.503",
+  "version": "0.6.504",
   "vendor": "NamelsMissing",
   "loggingId": "OASD",
   "iconGlyph": "ASD",
