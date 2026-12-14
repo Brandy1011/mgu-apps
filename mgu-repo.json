@@ -360,7 +360,7 @@
       "id": "active_sound",
       "kind": "app",
       "title": "主动声浪",
-      "version": "0.6.502",
+      "version": "0.6.503",
       "path": "apps/active_sound",
       "icon": "icon.png",
       "mguHmi": [
