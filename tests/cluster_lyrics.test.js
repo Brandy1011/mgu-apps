@@ -15,6 +15,7 @@ const { QqLyrics, normalize, matchSongs, parseQrc, decryptQrcHex, extractQrcText
     require(path.join(APP, 'qq_lyrics.js'));
 const { NetEaseLyrics, eapiParams, parseYrc } = require(path.join(APP, 'netease_lyrics.js'));
 const { KugouLyrics, decryptKrc, parseKrc } = require(path.join(APP, 'kugou_lyrics.js'));
+const { BiniLyrics, parseTtml } = require(path.join(APP, 'bini_lyrics.js'));
 const zlib = require('zlib');
 const K = require(path.join(APP, 'kombi.js'));
 const { LyricsEngine, displayable } = require(path.join(APP, 'engine.js'));
@@ -125,10 +126,11 @@ async function testUplink() {
     await rejects(http.request({ host: 'shc.y.qq.com', path: '/' }), 'HOST_FORBIDDEN');
     await rejects(http.request({ host: 'u.y.qq.com.evil.example', path: '/' }), 'HOST_FORBIDDEN');
     // NetEase / Kugou hosts are whitelisted; LRCLIB no longer is.
-    for (const host of ['interface.music.163.com', 'music.163.com', 'krcs.kugou.com', 'lyrics.kugou.com'])
+    for (const host of ['interface.music.163.com', 'music.163.com', 'krcs.kugou.com', 'lyrics.kugou.com', 'lrc.red'])
         assert.strictEqual((await http.request({ host, path: '/' })).status, 200, host);
     await rejects(http.request({ host: 'lrclib.net', path: '/api/get' }), 'HOST_FORBIDDEN');
     await rejects(http.request({ host: 'krcs.kugou.com.evil.example', path: '/' }), 'HOST_FORBIDDEN');
+    await rejects(http.request({ host: 'lrc.red.evil.example', path: '/' }), 'HOST_FORBIDDEN');
 }
 
 /* ---------- Spotify ---------- */
@@ -534,6 +536,50 @@ async function testKugou() {
     const c = await new KugouLyrics(tmp(), http, quiet)
         .get(Object.assign({}, track, { id: 'kugouTest00002', artist: '浅影阿', artists: ['浅影阿'] }));
     assert.strictEqual(c.status, 'none', 'title-only match is rejected');
+}
+
+
+/* ---------- BiniLyrics ---------- */
+async function testBini() {
+    const ttml = '<tt><head><metadata><transliterations><transliteration xml:lang="zh-Latn">' +
+        '<text for="L1">pinyin must not show</text></transliteration></transliterations></metadata></head>' +
+        '<body><div><p begin="24.340" end="28.000" lrc:key="L1">第一行 &amp; 测试</p>' +
+        '<p begin="0:29.000" end="0:32.000"><span begin="29.000" end="29.500">逐</span>' +
+        '<span begin="29.500" end="30.000">字</span>' +
+        '<span ttm:role="x-bg"><span begin="30.000" end="31.000">(和声)</span></span></p></div></body></tt>';
+    const lines = parseTtml(ttml);
+    assert.deepStrictEqual(lines.map(l => [l.t, l.text]), [[24340, '第一行 & 测试'], [29000, '逐字']]);
+    assert.deepStrictEqual(lines[1].words.map(w => [w.t, w.d, w.text]), [[29000, 500, '逐'], [29500, 500, '字']]);
+
+    const track = { id: 'biniTest000001', title: '牵丝戏', artist: '銀臨, Aki阿杰',
+        artists: ['銀臨, Aki阿杰'], durationMs: 239000 };
+    const http = fakeHttp(o => {
+        assert.strictEqual(o.host, 'lrc.red');
+        if (o.path.indexOf('/api/v1?') === 0) {
+            const q = decodeURIComponent(o.path);
+            assert.ok(q.indexOf('artist=银临') >= 0, 'searched Simplified, one artist: ' + q);
+            return { status: 200, headers: {}, body: JSON.stringify({ total: 3, results: [
+                { track_name: '牵丝戏 (Live)', artist_name: '银临, Aki阿杰', album_name: '现场',
+                    duration: 239, timing_type: 'word', lyricsUrl: 'https://lrc.red/s/AAA111.ttml' },
+                { track_name: '牵丝戏', artist_name: '别人', album_name: 'x',
+                    duration: 239, timing_type: 'word', lyricsUrl: 'https://lrc.red/s/BBB222.ttml' },
+                { track_name: '牵丝戏', artist_name: '银临, Aki阿杰', album_name: '牵丝戏 - Single',
+                    duration: 239, timing_type: 'line', lyricsUrl: 'https://lrc.red/s/CCC333.ttml' },
+            ] }) };
+        }
+        assert.strictEqual(o.path, '/s/CCC333.ttml', 'live cut and wrong singer refused');
+        return { status: 200, headers: {}, body: ttml };
+    });
+    const dir = tmp();
+    const bini = new BiniLyrics(dir, http, quiet);
+    const a = await bini.get(track);
+    assert.strictEqual(a.status, 'synced');
+    assert.strictEqual(a.source, 'bini-line');
+    assert.strictEqual(a.lines.length, 2);
+    const calls = http.calls.length;
+    await bini.get(track);
+    assert.strictEqual(http.calls.length, calls, 'memory cache');
+    assert.strictEqual(new BiniLyrics(dir, http, quiet).clearCache(), 1);
 }
 
 /* ---------- KOMBI layers ---------- */
@@ -999,8 +1045,8 @@ async function testEngineFallback() {
     const spotify = { state: 'ready', signedIn: () => true, nowPlaying: () => Promise.resolve({ kind: 'idle' }) };
     const track = { id: 'fallbackTrack1', title: 'Test Song', artist: 'Test Artist', durationMs: 60000 };
     const synced = text => ({ status: 'synced', lines: lrc.parse('[00:05.00]' + text) });
-    function engineWith(primary, fallback, mid) {
-        const e = new LyricsEngine({ spotify, lyrics: primary, lyricsMid: mid, lyricsFallback: fallback, kombi, log: quiet });
+    function engineWith(primary, fallback, mid, last) {
+        const e = new LyricsEngine({ spotify, lyrics: primary, lyricsMid: mid, lyricsFallback: fallback, lyricsLast: last, kombi, log: quiet });
         e.track = track;
         return e;
     }
@@ -1085,6 +1131,18 @@ async function testEngineFallback() {
     await flush();
     assert.strictEqual(engine.lyricsState, 'synced');
     assert.strictEqual(engine.lines[0].text, 'From Kugou');
+
+    // Bini is asked last, only when QQ/NetEase/Kugou have nothing.
+    primary = source({ status: 'none', lines: [], source: 'qq' });
+    mid = source({ status: 'none', lines: [], source: 'netease' });
+    fallback = source({ status: 'none', lines: [], source: 'kugou' });
+    let last = source(Object.assign(synced('From Bini'), { source: 'bini-line' }));
+    engine = engineWith(primary, fallback, mid, last);
+    engine._loadLyrics(track);
+    await flush();
+    assert.strictEqual(engine.lines[0].text, 'From Bini');
+    assert.strictEqual(engine.lyricsSource, 'bini-line');
+    assert.strictEqual(last.calls, 1);
 
     // Reload clears both sources' memory.
     primary = source({ status: 'none', lines: [] });
@@ -1174,6 +1232,7 @@ function testManifest() {
     await testQq();
     await testNetEase();
     await testKugou();
+    await testBini();
     testKombi();
     await testKombiWire(false);
     await testKombiWire(true);

@@ -1,7 +1,7 @@
 'use strict';
 /*
  * Ties the parts together: asks Spotify what is playing, gets the lyrics for
- * it (QQ Music first, then NetEase, Kugou as the last fallback),
+ * it (QQ Music first, then NetEase, Kugou, BiniLyrics last),
  * works out the line for the current position and decides whether the
  * instrument cluster may show it. No kit or HMI code here, so it runs in
  * unit tests as it does in the car.
@@ -39,6 +39,7 @@ class LyricsEngine {
         this.lyrics = parts.lyrics;                 // primary source (QQ Music)
         this.lyricsMid = parts.lyricsMid || null;   // NetEase
         this.lyricsFallback = parts.lyricsFallback || null;   // Kugou
+        this.lyricsLast = parts.lyricsLast || null;   // BiniLyrics
         this.kombi = parts.kombi;
         this.log = parts.log || console;
         this.now = parts.now || Date.now;
@@ -53,7 +54,7 @@ class LyricsEngine {
         this.errorCount = 0;
         this.lyricsFor = null;        // track key the lyrics belong to
         this.lyricsState = 'idle';    // idle | loading | synced | plain | instrumental | none | unreadable | error
-        this.lyricsSource = '';       // qq-* | netease-* | kugou-* | ''
+        this.lyricsSource = '';       // qq-* | netease-* | kugou-* | bini-* | ''
         this.lines = [];
         this.timer = null;
         this.polling = false;
@@ -129,7 +130,7 @@ class LyricsEngine {
     _loadLyrics(track) {
         const key = this._key(track);
         this.lyricsFor = key; this.lyricsState = 'loading'; this.lines = []; this.lyricsSource = '';
-        // QQ -> NetEase -> Kugou: the next source is asked only when the
+        // QQ -> NetEase -> Kugou -> Bini: the next source is asked only when the
         // previous has nothing usable (no match, no lyrics, an unreadable
         // script, or a failed request). The best non-synced answer seen
         // wins when no source can show lines.
@@ -160,7 +161,7 @@ class LyricsEngine {
             this.lyricsError = String(error && (error.message || error.code) || error);
         };
         const chain = [[this.lyrics, 'qq'], [this.lyricsMid, 'netease'],
-            [this.lyricsFallback, 'kugou']].filter(pair => pair[0]);
+            [this.lyricsFallback, 'kugou'], [this.lyricsLast, 'bini']].filter(pair => pair[0]);
         const attempt = index => {
             if (this.lyricsFor !== key) return;   // the song changed meanwhile
             if (index >= chain.length) {
@@ -180,7 +181,7 @@ class LyricsEngine {
     }
     reloadLyrics() {
         if (!this.track) return false;
-        [this.lyrics, this.lyricsMid, this.lyricsFallback].forEach(source => {
+        [this.lyrics, this.lyricsMid, this.lyricsFallback, this.lyricsLast].forEach(source => {
             if (source && source.memory) source.memory.delete(this._key(this.track));
         });
         this._loadLyrics(this.track);
