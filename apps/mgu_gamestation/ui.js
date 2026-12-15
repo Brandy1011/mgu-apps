@@ -303,12 +303,18 @@ function makeUi(G, colors) {
     }
 
     function drawFullscreen(cv, t, m, a) {
-        const g = m.game, top = cv.chrome ? 0 : TOP;
-        const extra = g.displayMode === 'immersive' && cv.own ? cv.extra || 0 : 0;
+        const g = m.game, bare = bareOn(cv), top = cv.chrome || bare ? 0 : TOP;
+        const extra = (g.displayMode === 'immersive' || bare) && cv.own ? cv.extra || 0 : 0;
         cv.extraUsed = extra > 0;
         const area = {x: 0, y: top, w: W, h: H + extra - top};
         picture(cv, g, a, area, true);
         const paused = held(g, m);
+        if (bare && !g.gameMenu && !paused) {
+            // Absolute: nothing over the picture. A tap (or the knob's press) opens the game menu;
+            // the DS keeps its picture for the stylus.
+            if (!g.touch) cv.target(area.x, area.y, area.w, area.h, a.gameMenu, 'GAME_MENU', 0);
+            return;
+        }
         if (!g.gameMenu && !paused) {
             button(cv, t, W - 134, top + 10, 122, 40, 'Game menu', a.gameMenu, 'GAME_MENU');
             // Standard GPU layout uses a bounded hit area to keep the BMW bar live.
@@ -337,6 +343,9 @@ function makeUi(G, colors) {
         if (g.fps !== undefined) label(cv, g.fps + ' EMU FPS / ' + g.videoFps + ' VIDEO', x + 388, y + 135, 16, t.dim, 215);
         if (!cv.own) cv.scroll = {bounds: area};
     }
+
+    /** The kit shows this frame on the whole screen (ctx.bare): no header, bar or BMW column. */
+    function bareOn(cv) { return !!(cv.place && cv.place.bare); }
 
     function drawPlay(cv, t, m, a) {
         const g = m.game;
@@ -380,14 +389,16 @@ function makeUi(G, colors) {
         const bw = SIDE - 44, bx = rx + 22;
         button(cv, t, bx, TOP + 26, bw, 62, g.videoIssue ? 'Retry video' : g.paused ? 'Resume' : 'Pause', a.togglePause, 'PAUSE',
             {primary: g.paused, off: !m.allowed && !g.paused});
-        button(cv, t, bx, TOP + 104, bw, 56, 'Games', () => a.open(PAGE.GAMES), 'TO_GAMES');
-        button(cv, t, bx, TOP + 172, bw, 56, 'Controllers', () => a.open(PAGE.PADS), 'TO_PADS');
-        button(cv, t, bx, TOP + 240, bw, 56, 'Quit game', a.quit, 'QUIT', {color: t.crit});
-        cv.text(g.states ? 'SAVE SLOTS IN DIAGNOSTICS' : g.saved ? 'SAVES ARE KEPT' : 'NO BATTERY SAVE', bx + bw / 2, TOP + 336, 14, t.dim,
+        // Back to fullscreen right here, without a trip to Settings.
+        if (a.fullscreen) button(cv, t, bx, TOP + 98, bw, 52, 'Fullscreen', a.fullscreen, 'FULLSCREEN');
+        button(cv, t, bx, TOP + 160, bw, 52, 'Games', () => a.open(PAGE.GAMES), 'TO_GAMES');
+        button(cv, t, bx, TOP + 222, bw, 52, 'Controllers', () => a.open(PAGE.PADS), 'TO_PADS');
+        button(cv, t, bx, TOP + 284, bw, 52, 'Quit game', a.quit, 'QUIT', {color: t.crit});
+        cv.text(g.states ? 'SAVE SLOTS IN DIAGNOSTICS' : g.saved ? 'SAVES ARE KEPT' : 'NO BATTERY SAVE', bx + bw / 2, TOP + 362, 14, t.dim,
             {align: 'center', font: 'bold', spacing: 2, literal: true});
-        if (g.fps !== undefined) cv.text(g.fps + ' EMU FPS / ' + g.videoFps + ' VIDEO' + (g.audio === 'PCM' ? ' / PCM' : ''), bx + bw / 2, TOP + 364, 14, g.fps < 40 ? t.warn : t.dim,
+        if (g.fps !== undefined) cv.text(g.fps + ' EMU FPS / ' + g.videoFps + ' VIDEO' + (g.audio === 'PCM' ? ' / PCM' : ''), bx + bw / 2, TOP + 388, 14, g.fps < 40 ? t.warn : t.dim,
             {align: 'center', font: 'num', literal: true});
-        if (m.notice) paragraph(cv, m.notice.text, bx, TOP + 400, 16, m.notice.level === 'info' ? t.dim : t.warn, bw, 3);
+        if (m.notice) paragraph(cv, m.notice.text, bx, TOP + 414, 16, m.notice.level === 'info' ? t.dim : t.warn, bw, 2);
     }
 
     /* ---------------- Controllers ---------------- */
@@ -467,9 +478,10 @@ function makeUi(G, colors) {
         const badge = m.allowed ? {text: 'PARKED', color: t.ok || t.accent} :
             {text: m.lock === 'moving' ? 'MOVING' : 'NO SPEED SIGNAL', color: t.crit};
         const badges = [m.game && m.page !== PAGE.PLAY ? {text: m.game.paused ? 'GAME PAUSED' : 'GAME RUNNING', color: t.accent2 || t.accent} : null, badge];
-        const immersive = m.page === PAGE.PLAY && m.game && m.game.displayMode === 'immersive' && cv.own &&
-            !m.game.gameMenu && !held(m.game, m);
-        G.frame(cv, t, immersive ? [] : TABS, immersive ? -1 : m.page, badges);
+        const immersive = m.page === PAGE.PLAY && m.game && (m.game.displayMode === 'immersive' || m.game.displayMode === 'absolute') &&
+            cv.own && !m.game.gameMenu && !held(m.game, m);
+        // Absolute fullscreen on the whole screen: no tab bar either (the kit leaves its header out)
+        if (!(immersive && bareOn(cv))) G.frame(cv, t, immersive ? [] : TABS, immersive ? -1 : m.page, badges);
         if (m.page === PAGE.PLAY) drawPlay(cv, t, m, a);
         else if (m.page === PAGE.PADS) drawPads(cv, t, m, a);
         else if (m.page === PAGE.DIAG) drawDiagnostics(cv, t, m, a);

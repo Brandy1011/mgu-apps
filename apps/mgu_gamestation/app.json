@@ -2,7 +2,7 @@
   "id": "mgu_gamestation",
   "title": "MGU GameStation",
   "description": "Offline retro games with GPU fullscreen, game audio, iDrive or phone controls and local saves. Parked only.",
-  "version": "0.12.0",
+  "version": "0.13.0",
   "vendor": "G21 Offline Lab",
   "loggingId": "OAG1",
   "iconGlyph": "GAME",
@@ -242,6 +242,10 @@
         [
           "immersive",
           "Immersive"
+        ],
+        [
+          "absolute",
+          "Absolute (whole screen, tap for menu)"
         ]
       ]
     },
@@ -345,7 +349,11 @@
       "options": [
         [
           "auto",
-          "Auto (dedicated BMW route)"
+          "Auto (phone with Sound on, else BMW route)"
+        ],
+        [
+          "phone",
+          "Paired phone only"
         ],
         [
           "legacy",

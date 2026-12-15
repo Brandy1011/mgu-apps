@@ -19,6 +19,7 @@ const MAX_MESSAGE = 1024;
 const BUTTONS = new Set([].concat(...platforms.map(p => p.buttons)));
 const STALE_MS = 1600;               // phones send their buttons every 400 ms
 const TAKEOVER_MS = 2500;            // a silent slot may be taken by a reconnecting phone
+const SOUND_BACKLOG = 48 * 1024;     // ~0.5 s of 24 kHz stereo queued to a phone: newer blocks are dropped
 
 function bare(ip) { return String(ip || '').replace(/^::ffff:/, ''); }
 function privateAddress(ip) {
@@ -96,6 +97,17 @@ class ControllerServer {
         });
     }
     connected(p) { return !!(p && !p.closed && Date.now() - p.lastSeen < STALE_MS); }
+    /** The phone that plays the game sound: the first connected one that switched its sound on. */
+    soundPhone() { return this.players.find(p => this.connected(p) && p.sound) || null; }
+    soundListening() { return !!this.soundPhone(); }
+    /** One block of 24 kHz stereo S16_LE PCM to that phone (binary frame); false when none listens or it lags. */
+    sendSound(pcm) {
+        const p = this.soundPhone();
+        if (!p || !pcm.length || pcm.length > 65535) return false;
+        const queued = p.socket.writableLength === undefined ? p.socket.bufferSize : p.socket.writableLength;
+        if (queued > SOUND_BACKLOG) return false;
+        try { p.socket.write(frame(pcm, 2)); return true; } catch (_) { return false; }
+    }
     status() { return this.players.map(p => this.connected(p)); }
     pads() { return this.players.map(p => this.connected(p) ? p.keys : {}); }
 
@@ -351,6 +363,9 @@ class ControllerServer {
                     msg.axes.every(v => typeof v === 'number' && v >= -1 && v <= 1))
                     Object.defineProperty(next, 'axes', {value: msg.axes.slice(), enumerable: false});
                 p.keys = p.waitForRelease ? {} : next; p.lastSeen = Date.now();
+            } else if (msg.type === 'sound' && typeof msg.on === 'boolean') {
+                p.sound = msg.on; p.lastSeen = Date.now();
+                if (this.events.sound) this.events.sound(p.index + 1, msg.on);
             } else if (msg.type === 'pause' || msg.type === 'resume' || msg.type === 'gameMenu') {
                 p.lastSeen = Date.now();
                 if (this.events.command) this.events.command(p.index + 1, {type: msg.type});

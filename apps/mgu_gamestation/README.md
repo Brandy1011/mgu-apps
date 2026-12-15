@@ -1,6 +1,14 @@
-# MGU GameStation 0.12.0
+# MGU GameStation 0.13.0
 
 GameStation runs retro games offline on BMW iDrive 7 with the MGU Node.js 8 OAP runtime. The BMW screen renders the games. The app-menu icon uses 98 × 81 visible artwork centred in its 140 × 140 transparent canvas. Phones provide controls and ROM management over the car's local Wi-Fi. Bring your own legally obtained ROMs.
+
+## New in 0.13.0: game sound on the phone, absolute fullscreen
+
+**Game sound through a paired phone.** In the G21 the head unit offers no `GameStationMedia` source (only the integrator could add one), so **Auto** found no BMW route and stayed silent on stock firmware. The phone page now has a **Sound** button in its header: tap it once and the car streams the game sound (24 kHz stereo, about 0.1 s behind) over the controller connection; the phone plays it, and through the car's speakers when the phone is connected by Bluetooth or CarPlay. **Game Audio Output → Auto** uses a phone with Sound on and falls back to the dedicated BMW route otherwise; **Paired phone only** never touches the BMW AudioManager. **Game Volume** applies; the phone's own volume and the car's volume control work as usual. In iDrive mode, scan the P1 code once just for the sound. On an iPhone the ring/silent switch must be on ring. **Controllers** shows a *Game sound* row and **Diagnostics → Audio diagnostics** a *Phone sound* row (frames sent, dropped).
+
+**Absolute fullscreen.** **Settings → Game Display Mode → Absolute** shows the running game alone on the whole 1920 × 720 screen: no app header or tabs, no BMW status corner, no back/home column. Tap anywhere (or press the iDrive knob where the kit holds it) to open the game menu; the header comes back while the menu, a pause or a safety hold is shown, and BMW BACK/MENU keys still work. On a Nintendo DS the picture stays the stylus, so use the phone's **Game Menu** or BMW BACK. Without the native full-screen renderer Absolute behaves like Fullscreen. The kit gained `ctx.bare(on)` for this (`kit/runtime/display.js`).
+
+**Fullscreen button on the Playing page.** After **Exit fullscreen** the Standard view now has a **Fullscreen** button that returns to the configured mode (Fullscreen if Settings say Standard), without going through Settings.
 
 ## New in 0.12.0: console overview, emulators only
 
@@ -88,7 +96,7 @@ Deleting a ROM preserves `data/saves/<system>/<file>.sav` and all save states. A
 
 0.7.0 defaulted to audio off. With audio enabled, it still needed `audio-device.txt` and an external route already in place. An absent device file kept the PCM process closed. The cause on any specific head unit requires its runtime diagnostics.
 
-**Game Audio Output → Auto** looks for the dedicated **GameStationMedia** profile described below. **Game Audio Enabled** defaults on for fresh settings. Existing settings, including an explicit mute and Game Volume, are preserved. **Previously configured PCM** reuses an existing dedicated `audio-device.txt` endpoint with operator-supplied routing. **Off** closes the output. Initial game volume is 30%. The vehicle's normal volume control remains available. The speaker test is under **Diagnostics → Audio diagnostics → Test Speaker**, or open Audio Diagnostics from Settings. The test sends a low-level reference tone for up to 0.8 seconds after routing and ALSA negotiation. Setup and test time together are bounded to nine seconds. It can be stopped and does not save a new volume.
+**Game Audio Output → Auto** sends the sound to a paired phone that has **Sound** on (see 0.13.0); without one it looks for the dedicated **GameStationMedia** profile described below. **Paired phone only** uses only the phone. **Game Audio Enabled** defaults on for fresh settings. Existing settings, including an explicit mute and Game Volume, are preserved. **Previously configured PCM** reuses an existing dedicated `audio-device.txt` endpoint with operator-supplied routing. **Off** closes the output. Initial game volume is 30%. The vehicle's normal volume control remains available. The speaker test is under **Diagnostics → Audio diagnostics → Test Speaker**, or open Audio Diagnostics from Settings. The test sends a low-level reference tone for up to 0.8 seconds after routing and ALSA negotiation. Setup and test time together are bounded to nine seconds. It can be stopped and does not save a new volume.
 
 Auto requires all of the following on the head unit:
 
@@ -116,7 +124,7 @@ References were reviewed at the linked commits. RideTube, Moonride and BMW AirPl
 
 ## Game display modes
 
-**Standard** keeps the two game panels. **Fullscreen** fills the app's content area, with a small Game Menu target. **Immersive** suppresses app navigation tabs and uses any additional vertical content area offered by native Full layout. BMW's status, back/home controls, Settings access, and the BMW app bar stay available. On a layout without this native capability, Immersive uses the regular full content area. There is no second renderer or additional pixel copy when changing mode.
+**Standard** keeps the two game panels and offers a **Fullscreen** button. **Absolute** puts the running game alone on the whole screen (see 0.13.0). **Fullscreen** fills the app's content area, with a small Game Menu target. **Immersive** suppresses app navigation tabs and uses any additional vertical content area offered by native Full layout. BMW's status, back/home controls, Settings access, and the BMW app bar stay available. On a layout without this native capability, Immersive uses the regular full content area. There is no second renderer or additional pixel copy when changing mode.
 
 **Game Scaling** offers Aspect Ratio, Integer Scaling, Fill / Crop (centred clipping) and Stretch (distorted aspect). Use **Start games in fullscreen** to apply the selected mode on launch. Changing display mode in Settings or leaving fullscreen from Game Menu preserves the current session and saves.
 

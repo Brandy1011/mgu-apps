@@ -367,7 +367,7 @@ function render(name, model, theme) {
 function testUi() {
     const calls = [];
     const a = {};
-    ['open', 'platform', 'turn', 'play', 'resumeLast', 'toggleDelete', 'remove', 'togglePause', 'quit', 'nextMode', 'home', 'homeTurn'].forEach(n => {
+    ['open', 'platform', 'turn', 'play', 'resumeLast', 'toggleDelete', 'remove', 'togglePause', 'quit', 'nextMode', 'home', 'homeTurn', 'fullscreen'].forEach(n => {
         a[n] = arg => calls.push([n, arg]);
     });
     uiActions = a;
@@ -414,7 +414,7 @@ function testUi() {
         players: [{label: 'iDrive controller', ok: true, state: 'Ready'}, {label: 'Phone (player 2)', ok: false, wait: true, state: 'Scan the code'}],
         help: 'iDrive: push = D-pad · press = A · hold = SELECT · double press = START · turn right = B · turn left = X.'}, extra);
     cv = render('playing', base({page: PAGE.PLAY, game: game(), running: {kind: 'nes', name: 'g0.nes'}}));
-    assert.deepStrictEqual(keys(cv), ['PAUSE', 'TO_GAMES', 'TO_PADS', 'QUIT']);
+    assert.deepStrictEqual(keys(cv), ['PAUSE', 'FULLSCREEN', 'TO_GAMES', 'TO_PADS', 'QUIT']);
     assert.ok(Array.prototype.indexOf.call(cv.images || [], 71) >= 0 || cv.u, 'the game picture is drawn');
     render('playing_overload', base({page: PAGE.PLAY, game: game({paused: true, reason: 'overload', detail: '61 ms per frame', width: 512, height: 208, fps: 12})}), THEMES.amber);
     cv = render('playing_moving', base({page: PAGE.PLAY, allowed: false, lock: 'nosignal', lockHint: 'Waiting for a valid vehicle-speed signal.', game: game()}));
@@ -451,6 +451,25 @@ function testUi() {
     assert.strictEqual(immersed.extraUsed, true);
     assert.deepStrictEqual(immersed.chrome.tabs.tabs, []);
     assert.deepStrictEqual(keys(immersed), ['GAME_MENU']);
+    // Absolute fullscreen: the kit shows the frame on the whole screen (place.bare): no tab bar, no
+    // menu button, the picture reaches the bottom, a tap anywhere opens the game menu.
+    const bare = new Recorder(W, H);
+    bare.own = true; bare.extra = 80; bare.place = {bare: true, scale: 1.2};
+    let rect = null;
+    a.pictureRect = r => { rect = r; };
+    makeUi(G, kitCanvas).draw(bare, THEMES.ice, base({page: PAGE.PLAY, game: game({displayMode: 'absolute', scale: 'stretch'})}), a);
+    assert.deepStrictEqual(rect, {x: 0, y: 0, w: W, h: H + 80}, 'the picture covers the whole screen');
+    assert.deepStrictEqual(bare.targets.map(t => [t.key, t.x, t.y, t.w, t.h]), [['GAME_MENU', 0, 0, W, H + 80]]);
+    assert.ok(!bare.tabInfo && !(bare.tabRects || []).length, 'no tab bar');
+    const bareDs = new Recorder(W, H);
+    bareDs.own = true; bareDs.extra = 80; bareDs.place = {bare: true, scale: 1.2};
+    makeUi(G, kitCanvas).draw(bareDs, THEMES.ice, base({page: PAGE.PLAY, game: game({displayMode: 'absolute', touch: true})}), a);
+    assert.deepStrictEqual(keys(bareDs), [], 'DS: the picture stays the stylus');
+    const menu = new Recorder(W, H);
+    menu.own = true; menu.extra = 80; menu.place = {bare: true, scale: 1.2};
+    makeUi(G, kitCanvas).draw(menu, THEMES.ice, base({page: PAGE.PLAY, game: game({displayMode: 'absolute', gameMenu: true})}), a);
+    assert.ok(keys(menu).includes('EXIT_FULLSCREEN') && keys(menu).includes('CLOSE_MENU'));
+    delete a.pictureRect;
     const icon = fs.readFileSync(path.join(APP, 'icon.png'));
     assert.strictEqual(icon.readUInt32BE(16), 140);
     assert.strictEqual(icon.readUInt32BE(20), 140);
@@ -479,7 +498,7 @@ async function testApp() {
     lib.add('nes', 'Battery.nes', nesRom(true));
     lib.add('nes', 'Plain.nes', nesRom(false));
 
-    const clicks = {}, hooks = {}, settings = {controllerMode: 'phones', theme: 'ice', coverDownload: 'off'}, grabs = [];
+    const clicks = {}, hooks = {}, settings = {controllerMode: 'phones', theme: 'ice', coverDownload: 'off'}, grabs = [], bares = [];
     let frame = null, tick = null, speed = null, visible = true, focus = true, settingChange = () => {};
     const ctx = {
         log: quiet, dataDir: dir, spec: {version: '0.5.0'},
@@ -495,6 +514,7 @@ async function testApp() {
             isVisible: () => visible, hasFocus: () => focus, image: (n, cv) => { frame = cv; return Promise.resolve(); }},
         onTab: fn => { hooks.tab = fn; },
         onTap: fn => { hooks.tap = fn; },
+        bare: on => { if (bares[bares.length - 1] !== on) bares.push(on); },
         onTouch: fn => { hooks.touch = fn; },
         canvas: (w, h) => { const r = new Recorder(w, h, {textScale: 1}); r.reset(); return r; },
         loop: (name, fps, fn) => { tick = fn; },
@@ -527,7 +547,7 @@ async function testApp() {
         assert.ok(keys().indexOf('GAME_0') >= 0, 'still on Games without a speed signal');
         parked();
         press('GAME_0');                                    // Battery.nes
-        assert.deepStrictEqual(keys(), ['PAUSE', 'TO_GAMES', 'TO_PADS', 'QUIT'], 'Playing page');
+        assert.deepStrictEqual(keys(), ['PAUSE', 'FULLSCREEN', 'TO_GAMES', 'TO_PADS', 'QUIT'], 'Playing page');
         for (let i = 0; i < 5; i++) { tick(); await new Promise(r => setTimeout(r, 20)); }
         // the game wrote 0x42 to battery RAM; pausing saves it
         press('PAUSE');
@@ -584,7 +604,7 @@ async function testApp() {
         press('QUIT');
         assert.ok(keys().indexOf('CONTINUE') >= 0, 'Continue offers the last game');
         clicks.BTN_ACTION();
-        assert.deepStrictEqual(keys(), ['PAUSE', 'TO_GAMES', 'TO_PADS', 'QUIT'], 'BTN_ACTION continues the last game');
+        assert.deepStrictEqual(keys(), ['PAUSE', 'FULLSCREEN', 'TO_GAMES', 'TO_PADS', 'QUIT'], 'BTN_ACTION continues the last game');
         clicks.BTN_ACTION();
         tick();
         clicks.BTN_PAIR();
@@ -595,7 +615,7 @@ async function testApp() {
         hooks.tab(PAGE.PLAY); press('QUIT');
         hooks.tab(PAGE.GAMES); press('PLATFORM_0'); press('GAME_0');
         tick(); await new Promise(r => setTimeout(r, 20)); tick();
-        assert.deepStrictEqual(keys(), ['PAUSE', 'TO_GAMES', 'TO_PADS', 'QUIT'], 'NES runs');
+        assert.deepStrictEqual(keys(), ['PAUSE', 'FULLSCREEN', 'TO_GAMES', 'TO_PADS', 'QUIT'], 'NES runs');
         ctx.settings.set('gameDisplayMode', 'fullscreen');
         assert.deepStrictEqual(keys(), ['GAME_MENU']);
         assert.strictEqual(grabs[grabs.length - 1], true, 'the running game still accepts iDrive');
@@ -609,7 +629,31 @@ async function testApp() {
         clicks.BTN_ACTION();
         assert.ok(keys().includes('EXIT_FULLSCREEN'), 'BMW action opens menu');
         press('EXIT_FULLSCREEN');
-        assert.deepStrictEqual(keys(), ['PAUSE', 'TO_GAMES', 'TO_PADS', 'QUIT']);
+        assert.deepStrictEqual(keys(), ['PAUSE', 'FULLSCREEN', 'TO_GAMES', 'TO_PADS', 'QUIT']);
+        assert.strictEqual(bares[bares.length - 1], false, 'header stays outside absolute fullscreen');
+        press('FULLSCREEN');
+        assert.deepStrictEqual(keys(), ['GAME_MENU'], 'the Playing page goes back to fullscreen without Settings');
+        hooks.tap(1000, 250);
+        press('EXIT_FULLSCREEN');
+        // Absolute: the kit shows the running game alone on the whole screen; the menu brings the header back
+        settings.gameDisplayMode = 'absolute';
+        press('FULLSCREEN');
+        tick();
+        assert.strictEqual(bares[bares.length - 1], true, 'absolute fullscreen hides the BMW header, bar and column');
+        hooks.tap(800, 10);
+        tick();
+        assert.strictEqual(bares[bares.length - 1], false, 'a tap anywhere opens the menu with the header');
+        assert.ok(keys().includes('EXIT_FULLSCREEN'));
+        press('CLOSE_MENU');
+        tick();
+        assert.strictEqual(bares[bares.length - 1], true);
+        speed({speedVehicleCentreOfGravity: 640});
+        tick();
+        assert.strictEqual(bares[bares.length - 1], false, 'moving: never bare');
+        parked();
+        if (!keys().includes('EXIT_FULLSCREEN')) hooks.tap(800, 300);
+        press('EXIT_FULLSCREEN');
+        assert.strictEqual(bares[bares.length - 1], false);
         ctx.settings.set('gameDisplayMode', 'immersive');
         speed({speedVehicleCentreOfGravity: 65535});
         assert.ok(!keys().includes('PAUSE') && keys().includes('QUIT'), 'safety overlay preserves exit while preventing resume');

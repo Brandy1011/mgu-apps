@@ -96,6 +96,7 @@ class Display {
         this.sheet = null;                           // sheet.js page drawn over the app's (openSheet)
         this.ccuLast = null;                         // last controller state (knob counter, press, push)
         this.ownHidden = new Set();                  // more bar buttons left out where the kit runs the screen (hideButton)
+        this.bareOn = false;                         // ctx.bare: the app's page covers the whole screen (no header, bar, HMI column)
         G.onConfirm(() => { this.lastWords = null; this.tickHandlers.forEach((fn) => fn()); });   // a reset asks / runs out
         const canvasScreens = (spec.screens || []).filter((s) => s.kind === 'canvas');
         this.screen = canvasScreens[0] || null;
@@ -244,6 +245,7 @@ class Display {
      * scrolls, from y down) after the targets that end over y (the page's buttons over the list).
      */
     _ring() {
+        if (this.place && this.place.bare) return this._pageRing();
         const tl = this._tabList();
         const tabs = tl.tabs.length > 1 || tl.settings >= 0 ? tl.tabs.map((x, i) => ({ k: 'tab:' + i, tab: i })) : [];
         return tabs.concat(this._pageRing(), this.buttons().map((b) => ({ k: 'bar:' + b.id, bar: b.id })));
@@ -567,6 +569,7 @@ class Display {
         const logical = (q) => (r ? q : { i: q.i, x: (q.x - pl.ox) / pl.scale, y: (q.y - pl.oy) / pl.scale, w: q.w / pl.scale, h: q.h / pl.scale });
         this.tabs = (rects || []).map(logical);
         const W = pl.w, hx = HMI.left - pl.x, by = pl.h - this.barH();
+        if (this.own() && pl.bare) { this.tabs = []; this.gpu.claim([{ x: 0, y: 0, w: W, h: pl.h }].map(logical)); return; }
         if (this.own()) {
             // header (tabs), page and the slim bar: the back column and the status corner stay the HMI's
             this.gpu.claim([{ x: hx, y: 0, w: this.headEnd - hx, h: this.headH() }, { x: hx, y: this.headH(), w: W - hx, h: pl.h - this.headH() }].map(logical));
@@ -622,6 +625,13 @@ class Display {
         } else {
             // the surface covers the whole screen, so the HMI's own bar can't show under the back
             // arrow column; the page content goes right of that column
+            if (this.bareOn) {
+                // bare: the app's page scaled over the whole surface, back column and status corner included;
+                // extra logical px below its 520 reach the screen's bottom edge
+                const s = scr.w / PAGE.w;
+                pl = { x: 0, y: 0, w: scr.w, h: scr.h, full: true, bare: true, scale: s, ox: 0, oy: 0, extra: Math.max(0, Math.floor(scr.h / s - PAGE.h)) };
+                return this._placed(pl, v);
+            }
             const w = scr.w - HMI.left, h = scr.h, src = FULL.src;
             const ah = h - this.headH() - this.barH();
             const s = Math.floor(Math.min(w / src.w, ah / src.h) * 1000) / 1000;
@@ -649,6 +659,9 @@ class Display {
                 }
             }
         }
+        this._placed(pl, v);
+    }
+    _placed(pl, v) {
         this.place = pl;
         this.gpu.place(pl);
         this._grab();
@@ -701,7 +714,7 @@ class Display {
         r.reset();
         r.tabRects = null;
         // full-screen layout: G.frame hands its tabs to the header instead of drawing them
-        r.chrome = this.active() && this.place.full && this.screen.chrome !== false ? { tabs: null } : null;
+        r.chrome = this.active() && this.place.full && !this.place.bare && this.screen.chrome !== false ? { tabs: null } : null;
         // where the frame lands on screen (apps that draw some parts in screen pixels, r.xf)
         r.place = this.active() ? this.place : null;
         // the kit runs the screen: buttons drawn on the page (G.button) take the place of the bar's
@@ -937,6 +950,7 @@ class Display {
      * bar buttons still exist in the HMI under the surface, for focus and taps, but aren't drawn).
      */
     barH() {
+        if (this.bareOn && this.ownable()) return 0;
         if (this.screen && (this.screen.bar === false || this.screen.chrome === false)) return 0;
         // the kit's bar with nothing left on it (its buttons on the page, Settings a tab): no bar
         return this.ownable() && !this.buttons().length ? 0 : FULL.barH;
@@ -947,7 +961,20 @@ class Display {
         if (this.place) this._place();
     }
     /** Header height: 0 for "chrome": false (the app draws the whole screen itself, e.g. a game). */
-    headH() { return this.screen && this.screen.chrome === false ? 0 : FULL.headH; }
+    headH() { return this.bareOn && this.ownable() || this.screen && this.screen.chrome === false ? 0 : FULL.headH; }
+    /**
+     * bare(on): while on, where the kit runs the screen (full-screen layout, mgu-render/1), the app's page
+     * covers the whole screen: no header, no bar, no see-through status corner or back column; the whole
+     * surface is claimed for the app's taps. The page is scaled to the screen's width (1600 -> 1920) and
+     * reaches down with extra logical px (r.extra). The HMI's hard keys (BACK, MENU) still work.
+     */
+    bare(on) {
+        on = !!on;
+        if (this.bareOn === on) return;
+        this.bareOn = on;
+        this.lastWords = null;
+        if (this.place) this._place();
+    }
 
     /**
      * The HMI's bar buttons in screen pixels, unscrolled: [{ id, label, x, w }]. Where the kit runs

@@ -49,14 +49,17 @@ mgu.run({
         }
         const log = {info: text => record('info', text), warn: text => record('warn', text)};
         log.info('[GameStation] started');
+        // The phone server is created further down; the sink asks it lazily.
+        let server = null;
         const audio = new AudioOutput(ctx.dataDir, {router: new AudioRoute(ctx.signals),
+            phone: {listening: () => !!server && server.soundListening(), send: pcm => !!server && server.sendSound(pcm)},
             onError: message => log.warn('[GameStation] audio: ' + message),
             onState: message => log.info('[GameStation] audio: ' + message)});
         const audioOn = () => ctx.settings.get('audioEnabled') === true && ctx.settings.get('audioOutput') !== 'off';
         const configureAudio = () => audio.configure(audioOn(), ctx.settings.get('audioVolume'), ctx.settings.get('audioOutput'));
         const configuredDisplay = () => {
             const mode = ctx.settings.get('gameDisplayMode');
-            return mode === 'immersive' || mode === 'fullscreen' ? mode : 'standard';
+            return mode === 'immersive' || mode === 'fullscreen' || mode === 'absolute' ? mode : 'standard';
         };
         const ui = makeUi(G, kitCanvas);
         const library = new Library(ctx.dataDir);
@@ -549,7 +552,7 @@ mgu.run({
             togglePause,
             gameMenu: toggleGameMenu,
             fullscreen: () => setDisplayMode(displayMode === 'standard' ?
-                (configuredDisplay() === 'immersive' ? 'immersive' : 'fullscreen') : 'standard'),
+                (configuredDisplay() === 'standard' ? 'fullscreen' : configuredDisplay()) : 'standard'),
             toggleAudio: () => {
                 if (ctx.settings.get('audioOutput') === 'off') {
                     ctx.settings.set('audioOutput', 'auto');
@@ -591,14 +594,16 @@ mgu.run({
         function phoneState() {
             return {title: session ? session.title : '', kind: session ? session.kind : '',
                 paused: !!(session && (session.paused || !mayRun())), moving: !parked(),
-                lock: lock(), gameMenu: page === PAGE.PLAY && displayMode !== 'standard', controllerMode: mode(), players: session ? byId[session.kind].players : 2};
+                lock: lock(), gameMenu: page === PAGE.PLAY && displayMode !== 'standard', controllerMode: mode(), players: session ? byId[session.kind].players : 2,
+                sound: audioOn() && ctx.settings.get('audioOutput') !== 'legacy'};
         }
-        const server = new ControllerServer(ctx.dataDir, {
+        server = new ControllerServer(ctx.dataDir, {
             upload: (kind, name) => { refreshCounts(); say('Game added from a phone: ' + name); },
             covers,
             cover: (kind, name) => say('Cover added from a phone: ' + name),
             removing: (kind, name) => { if (session && session.kind === kind && session.name === name) quit(); },
             removed: (kind, name) => { covers.remove(kind, name); refreshCounts(); say('Deleted from a phone: ' + name); },
+            sound: (player, on) => log.info('[GameStation] phone P' + player + ' game sound ' + (on ? 'on' : 'off')),
             command: (player, msg) => {
                 if (!session || !isPhonePlayer(player)) return;
                 if (msg.type === 'gameMenu') return toggleGameMenu();
@@ -631,7 +636,7 @@ mgu.run({
             y >= pictureRect.y && y < pictureRect.y + pictureRect.h;
         if (ctx.onTap) ctx.onTap((x, y) => {
             if (session && byId[session.kind].touch && onPicture(x, y)) return;      // the DS touch screen
-            if (x >= 0 && x < W && y >= 52) toggleGameMenu();
+            if (x >= 0 && x < W && (y >= 52 || displayMode === 'absolute')) toggleGameMenu();
         });
         // Touch on the game picture is the DS stylus (pointer coordinates over the whole picture).
         if (typeof ctx.onTouch === 'function') ctx.onTouch((phase, x, y) => {
@@ -729,6 +734,9 @@ mgu.run({
                     value: !useIDrive() ? 'Not used in this setup' : idrive.live() ? 'Knob events received' : 'No knob events yet'},
                 {name: 'Vehicle', state: parked() ? 'ok' : lock() === 'moving' ? 'bad' : 'wait',
                     value: parked() ? 'Parked, games allowed' : lockHint()},
+                {name: 'Game sound', state: !audioOn() || ctx.settings.get('audioOutput') === 'legacy' ? 'off' : server.soundListening() ? 'ok' : 'wait',
+                    value: !audioOn() ? 'Off in Settings' : ctx.settings.get('audioOutput') === 'legacy' ? 'Previously configured PCM' :
+                        server.soundListening() ? 'Playing on a phone' : 'Tap Sound on a phone'},
                 {name: 'Game', state: session ? 'ok' : 'off', value: session ? session.title + (session.paused ? ' (paused)' : '') : 'None running'},
             ];
             return {mode: m, slots, rows, ready, blocked};
@@ -783,6 +791,7 @@ mgu.run({
             const stream = toneResult || d;
             const audioRows = [
                 ['Audio output', d.backend + ' / ' + d.state],
+                ['Phone sound', d.phone.listening ? 'On / ' + d.phone.sent + ' frames sent / ' + d.phone.drops + ' dropped' : 'Off (tap Sound on a paired phone)'],
                 ['BMW source', route.source ? route.source + ' / ID ' + route.sourceID : 'Dedicated source unconfirmed'],
                 ['BMW sink', route.sink ? route.sink + ' / ID ' + route.sinkID : '-'],
                 ['Connection', route.state + (route.connectionID ? ' / ID ' + route.connectionID : '')],
@@ -830,7 +839,8 @@ mgu.run({
                     saved: !!session.hasSave, states: !!session.romHash, audio: audio.diagnostics().state,
                     scale: ctx.settings.get('videoScale'), displayMode, gameMenu,
                     audioOn: audioOn(), volume: Number(ctx.settings.get('audioVolume')) || 0,
-                    fps: running ? fps : undefined, videoFps: session.direct ? fps : videoFps, direct: !!session.direct};
+                    fps: running ? fps : undefined, videoFps: session.direct ? fps : videoFps, direct: !!session.direct,
+                    touch: !!spec.touch};
             }
             if (page === PAGE.GAMES && !browsing) {
                 coverUploads = 0;
@@ -933,7 +943,11 @@ mgu.run({
                 lastDeferred = video ? video.deferred : 0;
             }
             if (now - lastBroadcast >= 1000) { lastBroadcast = now; server.broadcast(phoneState()); }
-            const cv = ui.draw(ctx.canvas(W, H), ctx.theme(), viewModel(), actions);
+            const m = viewModel(), g = m.game;
+            // Absolute fullscreen: the game alone on the whole screen while it runs; the menu brings the header back.
+            if (typeof ctx.bare === 'function') ctx.bare(m.page === PAGE.PLAY && !!g && g.displayMode === 'absolute' && !g.gameMenu &&
+                m.allowed && !g.paused && g.focus && !g.videoIssue);
+            const cv = ui.draw(ctx.canvas(W, H), ctx.theme(), m, actions);
             return ctx.ui.image('MAIN_GFX', cv);
         });
     },

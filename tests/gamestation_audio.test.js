@@ -8,7 +8,8 @@ const path = require('path');
 const os = require('os');
 const {spawn, spawnSync} = require('child_process');
 const {AudioRoute, DEVICE} = require('../apps/mgu_gamestation/audio_route');
-const {AudioOutput, PcmConverter, readFrontSource, HELPER} = require('../apps/mgu_gamestation/audio');
+const {AudioOutput, PcmConverter, readFrontSource, halfRate, HELPER} = require('../apps/mgu_gamestation/audio');
+const {ControllerServer} = require('../apps/mgu_gamestation/controller_server');
 
 function checkPcm() {
     const pcm = new PcmConverter();
@@ -329,8 +330,83 @@ async function checkNative() {
     console.log('ok: native ALSA null negotiation, stream, graceful stop, timeout and missing/protected device');
 }
 
+/** Output Phone / Auto with a phone that has its sound on: 24 kHz stereo blocks to the phone, no ALSA helper. */
+async function checkPhone() {
+    const half = halfRate(Buffer.from(new Int16Array([100, -100, 300, -300, 1000, 0, 2000, 10]).buffer));
+    assert.deepStrictEqual(Array.from(new Int16Array(half.buffer, half.byteOffset, 4)), [200, -200, 1500, 5]);
+    let listening = false, ok = true;
+    const sent = [], spawned = [], fakeRouter = {info: {state: 'Idle'}, owner: null, uncertain: false,
+        acquire: () => { spawned.push('acquire'); return new Promise(() => {}); }, release: () => Promise.resolve(), check: () => Promise.resolve(true)};
+    const out = new AudioOutput('/nonexistent', {router: fakeRouter, spawn: () => { spawned.push('spawn'); throw new Error('no ALSA here'); },
+        phone: {listening: () => listening, send: pcm => { sent.push(pcm); return ok; }}});
+    const block = {rate: 48000, left: new Float32Array(800).fill(0.5)};
+    out.configure(true, 100, 'phone');
+    out.setActive(true);
+    assert.strictEqual(out.acceptsPcm(), false, 'no phone listening: the cores skip PCM');
+    assert.ok(!out.write(block));
+    listening = true;
+    out.setActive(true);
+    assert.strictEqual(out.acceptsPcm(), true);
+    assert.strictEqual(out.write(block), true);
+    assert.strictEqual(sent.length, 1);
+    assert.strictEqual(sent[0].length, 400 * 4, '800 samples at 48 kHz are 400 stereo frames at 24 kHz');
+    assert.strictEqual(sent[0].readInt16LE(0), 16384);
+    assert.strictEqual(sent[0].readInt16LE(2), 16384, 'mono is centred');
+    assert.deepStrictEqual(spawned, [], 'no ALSA helper and no BMW route for the phone');
+    const d = out.diagnostics();
+    assert.ok(/^Phone/.test(d.backend) && d.state === 'PCM' && d.phone.listening && d.phone.sent === 400);
+    ok = false;
+    assert.strictEqual(out.write(block), false, 'a lagging phone drops blocks');
+    assert.strictEqual(out.diagnostics().phone.drops, 1);
+    ok = true;
+    // Auto: the phone wins while it listens; without one the BMW route is tried
+    out.configure(true, 100, 'auto');
+    out.setActive(true);
+    assert.strictEqual(out.write(block), true);
+    assert.deepStrictEqual(spawned, []);
+    listening = false;
+    out.setActive(true);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepStrictEqual(spawned, ['acquire'], 'auto falls back to the dedicated BMW route');
+    out.stop();
+    console.log('ok: game sound to a phone: 24 kHz stereo, auto preference, drops, diagnostics');
+}
+
+/** The phone server sends game sound as binary WebSocket frames to the phone that switched it on. */
+function checkPhoneServer() {
+    const server = new ControllerServer(fs.mkdtempSync(path.join(os.tmpdir(), 'gs-sound-')), {}, {info() {}, warn() {}}, {port: 0});
+    const written = [];
+    const socket = {write: b => { written.push(b); return true; }, writableLength: 0, destroy() {}};
+    const p = {socket, keys: {}, lastSeen: Date.now(), closed: false, buffered: Buffer.alloc(0), index: 0};
+    server.players[0] = p;
+    const mask = Buffer.from([1, 2, 3, 4]);
+    const text = (obj) => {
+        const data = Buffer.from(JSON.stringify(obj));
+        const masked = Buffer.from(data.map((x, i) => x ^ mask[i & 3]));
+        return Buffer.concat([Buffer.from([0x81, 0x80 | data.length]), mask, masked]);
+    };
+    assert.strictEqual(server.soundListening(), false);
+    assert.strictEqual(server.sendSound(Buffer.alloc(16)), false);
+    server.onData(p, text({type: 'sound', on: true}));
+    assert.strictEqual(server.soundListening(), true);
+    assert.strictEqual(server.sendSound(Buffer.alloc(1600, 7)), true);
+    const f = written.pop();
+    assert.strictEqual(f[0], 0x82, 'binary frame');
+    assert.strictEqual(f[1], 126);
+    assert.strictEqual(f.readUInt16BE(2), 1600);
+    socket.writableLength = 1 << 20;
+    assert.strictEqual(server.sendSound(Buffer.alloc(16)), false, 'a phone that lags behind gets no more blocks');
+    socket.writableLength = 0;
+    server.onData(p, text({type: 'sound', on: false}));
+    assert.strictEqual(server.soundListening(), false);
+    p.sound = true; p.lastSeen = Date.now() - 5000;
+    assert.strictEqual(server.soundListening(), false, 'a silent phone does not count');
+    console.log('ok: phone server: sound on/off, binary PCM frames, backlog limit');
+}
+
 checkPcm();
 checkOutput();
-checkSource().then(checkRouting).then(checkRoutedOutput).then(checkNative).then(
+checkPhoneServer();
+checkPhone().then(checkSource).then(checkRouting).then(checkRoutedOutput).then(checkNative).then(
     () => console.log('ok: PCM resampling, mono/stereo, volume, pause, errors, bounded output and owned route lifecycle'),
     error => { console.error(error); process.exitCode = 1; });

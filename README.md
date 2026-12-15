@@ -74,7 +74,7 @@ Version numbers below are those in the **main** store catalog. **Stable** is the
 
 | App | Version | Status | What it does |
 | --- | --- | --- | --- |
-| [**GameStation**](apps/mgu_gamestation/README.md) | **0.12.0** | Stable | Parked-only offline retro emulators with a console overview, GPU fullscreen, direct native video with fallback, dedicated-route game audio, native NES/SNES/Game Boy/Mega Drive, experimental PlayStation, Nintendo DS (melonDS) and Nintendo 64 (software), box art, optional cluster/HUD mirror, iDrive or phone controls including phone-paired Bluetooth gamepads. Individual cores, performance and audio routes may still need vehicle validation. |
+| [**GameStation**](apps/mgu_gamestation/README.md) | **0.13.0** | Stable | Parked-only offline retro emulators with a console overview, GPU fullscreen incl. absolute whole-screen mode, direct native video with fallback, game audio through a paired phone (or a dedicated BMW route), native NES/SNES/Game Boy/Mega Drive, experimental PlayStation, Nintendo DS (melonDS) and Nintendo 64 (software), box art, optional cluster/HUD mirror, iDrive or phone controls including phone-paired Bluetooth gamepads. Individual cores, performance and audio routes may still need vehicle validation. |
 | [**Video Hub**](apps/mgu_video_hub/README.md) | **0.3.3** | Experimental | Local videos and YouTube links with Store-installed FFmpeg and yt-dlp (integrated QuickJS-ng), optionally mirrored to the instrument cluster and HUD while parked (needs cluster-render); web video needs internet. |
 
 ### Sound

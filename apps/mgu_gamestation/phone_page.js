@@ -39,6 +39,7 @@ header{display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:
 #status.good{color:var(--ok)}#status.bad{color:var(--bad)}
 #pad-ctl{font-size:18px;color:var(--ok)}
 .hbtn{background:none;border:1px solid var(--edge);color:var(--text);border-radius:999px;padding:7px 13px;font:inherit;font-size:13px;font-weight:600}
+.hbtn.on{border-color:var(--ok);color:var(--ok)}
 #pad{flex:1;display:grid;grid-template-columns:1fr auto 1fr;grid-template-rows:auto 1fr auto;align-items:center;justify-items:center;padding:10px 12px 14px;gap:8px;min-height:0}
 .shoulder{grid-row:1;width:100%;max-width:200px;height:46px;border-radius:12px 12px 22px 22px}
 #left-shoulders,#right-shoulders{display:flex;align-items:center;gap:6px;grid-row:1;width:100%}
@@ -88,7 +89,7 @@ input[type=file]{width:100%;color:var(--text);margin:8px 0}
 .hex{position:static;width:clamp(38px,12vw,70px);height:clamp(38px,12vw,70px);border-radius:12px;touch-action:none}
 #diag-log{width:100%;min-height:130px;color:var(--text);background:var(--panel);margin-top:10px}
 </style></head><body>
-<header><span class="badge">P<span id="player">1</span></span><span id="now">GameStation</span><span id="pad-ctl" hidden>&#127918;</span><span id="status">CONNECTING</span><button class="hbtn" id="pause" hidden>Pause</button><button class="hbtn" id="gameMenu" hidden>Game Menu</button><button class="hbtn" id="open">Games</button></header>
+<header><span class="badge">P<span id="player">1</span></span><span id="now">GameStation</span><span id="pad-ctl" hidden>&#127918;</span><span id="status">CONNECTING</span><button class="hbtn" id="sound">Sound off</button><button class="hbtn" id="pause" hidden>Pause</button><button class="hbtn" id="gameMenu" hidden>Game Menu</button><button class="hbtn" id="open">Games</button></header>
 <main id="pad">
 <div id="left-shoulders"><button class="key shoulder" id="lbtn" data-key="l">L</button><button class="key shoulder" data-key="l2">L2</button></div>
 <div id="right-shoulders"><button class="key shoulder" data-key="r2">R2</button><button class="key shoulder" id="rbtn" data-key="r">R</button></div>
@@ -102,7 +103,7 @@ input[type=file]{width:100%;color:var(--text);margin:8px 0}
 <button class="key" data-key="rRight" aria-label="Second pad right">→</button></div><button class="key small" data-key="select">SELECT</button><button class="key small" data-key="start">START</button></div>
 <div id="actions"><button class="key face" id="x" data-key="x">X</button><button class="key face" id="y" data-key="y">Y</button><button class="key face" id="cbtn" data-key="c">C</button><button class="key face" id="a" data-key="a">A</button><button class="key face" id="b" data-key="b">B</button></div>
 <div id="hexpad" hidden>${hexButtons}</div>
-<p id="hint">Join the car's Wi-Fi and keep this page open. Slide your thumb on the cross for diagonals. An Xbox or PlayStation controller paired with this phone works too: press any of its buttons once.</p>
+<p id="hint">Join the car's Wi-Fi and keep this page open. Slide your thumb on the cross for diagonals. An Xbox or PlayStation controller paired with this phone works too: press any of its buttons once. Tap Sound to hear the game on this phone, or on the car's speakers while the phone is connected by Bluetooth or CarPlay (iPhone: ring/silent switch on ring).</p>
 </main>
 <section id="games"><header><h2>Games on the car</h2><button class="hbtn" id="close">Back to pad</button></header>
 <div id="list"><div class="empty">Loading&hellip;</div>
@@ -125,7 +126,22 @@ function send(obj){if(ws&&ws.readyState===1)ws.send(JSON.stringify(obj))}
 function sendKeys(){var all={},k,m;for(k in keys)if(keys[k])all[k]=true;for(k in pad.keys)all[k]=true;m={type:'buttons',keys:Object.keys(all)};if(pad.axes)m.axes=pad.axes;send(m)}
 function setKey(k,v){if(!!keys[k]===v)return;keys[k]=v;if(v&&buzz)navigator.vibrate(8);sendKeys()}
 function release(){keys={};Array.prototype.forEach.call(document.querySelectorAll('.down,.glow.on'),function(el){el.classList.remove('down');el.classList.remove('on')});sendKeys()}
-function show(){var s=$('status'),p=$('pause'),n=$('now');
+// Game sound: 24 kHz stereo PCM blocks from the car, played on a short timeline (about 0.1 s behind).
+var snd={ctx:null,on:false,next:0};
+function soundUi(){var b=$('sound');b.hidden=state.sound===false&&!snd.on;b.textContent=snd.on?'Sound on':'Sound off';b.className=snd.on?'hbtn on':'hbtn'}
+function playPcm(data){if(!snd.on||!snd.ctx||data.byteLength<4)return;var c=snd.ctx,pcm=new Int16Array(data),n=pcm.length>>1,i;
+ var buf=c.createBuffer(2,n,24000),l=buf.getChannelData(0),r=buf.getChannelData(1);
+ for(i=0;i<n;i++){l[i]=pcm[2*i]/32768;r[i]=pcm[2*i+1]/32768}
+ var t=c.currentTime;if(snd.next<t+0.02)snd.next=t+0.1;else if(snd.next>t+0.45)return;
+ var s=c.createBufferSource();s.buffer=buf;s.connect(c.destination);s.start(snd.next);snd.next+=n/24000}
+$('sound').addEventListener('click',function(){
+ if(!snd.on){var C=window.AudioContext||window.webkitAudioContext;if(!C){alert('This browser cannot play the game sound.');return}
+  try{if(!snd.ctx)snd.ctx=new C();if(snd.ctx.resume)snd.ctx.resume();
+   var u=snd.ctx.createBufferSource();u.buffer=snd.ctx.createBuffer(1,1,22050);u.connect(snd.ctx.destination);u.start(0)}catch(e){alert('Sound: '+e.message);return}
+  snd.on=true;snd.next=0}else snd.on=false;
+ send({type:'sound',on:snd.on});soundUi()});
+document.addEventListener('visibilitychange',function(){if(!document.hidden&&snd.ctx&&snd.ctx.resume)snd.ctx.resume()});
+function show(){var s=$('status'),p=$('pause'),n=$('now');soundUi();
  if(!ws||ws.readyState!==1){s.textContent='OFFLINE';s.className='bad';p.hidden=true;return}
  if(state.moving){s.textContent=state.lock==='nosignal'?'NO SPEED SIGNAL':'CAR MOVING';s.className='bad'}else if(state.paused){s.textContent='PAUSED';s.className=''}else{s.textContent='CONNECTED';s.className='good'}
  n.innerHTML='';if(state.title){var b=document.createElement('b');b.textContent=state.title;n.appendChild(b)}else n.textContent='Pick a game on the BMW screen';
@@ -157,9 +173,9 @@ function show(){var s=$('status'),p=$('pause'),n=$('now');
  $('mid').hidden=!play||allowed.indexOf('start')<0&&allowed.indexOf('select')<0;
  $('gameMenu').hidden=!state.title||!play||!state.gameMenu;
  p.hidden=!state.title||!play;p.textContent=state.paused?'Resume':'Pause'}
-function connect(){ws=new WebSocket('ws://'+location.host+'/?t='+encodeURIComponent(token)+'&p='+player);
- ws.onopen=function(){release();clearInterval(timer);timer=setInterval(sendKeys,400);show()};
- ws.onmessage=function(e){try{var m=JSON.parse(e.data);if(m.type==='state'){if(state.kind!==m.kind||state.title!==m.title||m.paused||m.moving||state.controllerMode!==m.controllerMode)release();state=m;show()}}catch(_){}};
+function connect(){ws=new WebSocket('ws://'+location.host+'/?t='+encodeURIComponent(token)+'&p='+player);ws.binaryType='arraybuffer';
+ ws.onopen=function(){release();clearInterval(timer);timer=setInterval(sendKeys,400);if(snd.on)send({type:'sound',on:true});show()};
+ ws.onmessage=function(e){if(typeof e.data!=='string'){playPcm(e.data);return}try{var m=JSON.parse(e.data);if(m.type==='state'){if(state.kind!==m.kind||state.title!==m.title||m.paused||m.moving||state.controllerMode!==m.controllerMode)release();state=m;show()}}catch(_){}};
  ws.onclose=function(){clearInterval(timer);release();show();setTimeout(connect,1500)};
  ws.onerror=function(){};}
 // Buttons: each follows its own finger (several at once).
