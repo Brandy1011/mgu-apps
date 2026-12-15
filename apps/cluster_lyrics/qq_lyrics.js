@@ -12,6 +12,11 @@
 * lyrics are converted to Simplified in engine.js) and, when both
 * lengths are known, the recording lengths agree within 10 s: a wrong
 * song's lyrics are worse than none, the engine then tries Kugou.
+* Only when that strict pass finds nothing does matchSongs relax, in
+* order: bracket-stripped exact title plus a fuzzy artist (separator
+* split, bracket aliases, known stage-name aliases, one-character
+* difference), then exact title+artist with lengths within 20 s.
+* A different singer under the same title is still refused.
 *
 * QRC decryption: QQ's cipher is DES-shaped but deliberately
 * non-standard (S-boxes, key-byte bit order and one PC-2 indexing quirk
@@ -103,16 +108,90 @@ const interval = Number(record.interval) || 0;
 return { name, songmid, singers, intervalMs: interval > 0? interval * 1000: 0};
 }
 
+/** Bracketed segments dropped, 《》-style title quotes unwrapped. */
+function stripBrackets(text) {
+const s = String(text || '')
+.replace(/[《〈「『]([^》〉」』]*)[》〉」』]/g, '$1')
+.replace(/[（(\[【][^）)\]】]*[）)\]】]/g, ' ');
+return s.trim()? s: String(text || '');
+}
+/** Title with version/feat/bracket decoration removed, normalised. */
+function titleCore(text) {
+return normalize(plainTitle(stripBrackets(text))
+.replace(/\s*(feat\.?|ft\.?|featuring|with)\s+.*$/i, '')
+.replace(/\s*[-—–]\s*[^-—–]*(现场|翻唱|伴奏|纯音乐|钢琴|吉他|remix|live|cover).*$/i, ''));
+}
+/*
+* Known stage-name aliases (normalised both sides), for credits that
+* use the romanised name on one service and the Chinese name on the
+* other. Exact-match only, so a wrong singer cannot slip through.
+*/
+const ARTIST_ALIASES = [
+['周杰伦', 'jaychou'], ['林俊杰', 'jjlin'], ['邓紫棋', 'gem'],
+['陈奕迅', 'easonchan'], ['蔡依林', 'jolintsai'], ['五月天', 'mayday'],
+['蒋雪儿', 'snowj'], ['邓寓君', '等什么君'],
+];
+/**
+* Normalised artist variants for the relaxed pass: bracket aliases,
+* separator-split parts (A、B / A feat. B / A & B), Latin word order
+* folded (Chou Jay = Jay Chou), honorific/band suffixes dropped and
+* known aliases added.
+*/
+function artistVariants(name) {
+const out = [];
+const push = v => { if (v && out.indexOf(v) < 0) out.push(v);};
+artistAliases(name).concat([stripBrackets(name)]).forEach(part => {
+String(part).split(/[,，、\/／&＆+＋;；|｜×]|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|\bwith\b|\bvs\.?\b/i)
+.forEach(piece => {
+const p = piece.trim();
+if (!p) return;
+push(normalize(p));
+const words = p.toLowerCase().match(/[a-z0-9]+/g);
+if (words && words.length > 1) push(words.slice().sort().join(''));
+});
+});
+out.slice().forEach(v => {
+push(v.replace(/(乐队|组合|老师|同学|先生|小姐|酱|君|桑)$/, ''));
+ARTIST_ALIASES.forEach(pair => {
+if (v === pair[0]) push(pair[1]);
+else if (v === pair[1]) push(pair[0]);
+});
+});
+return out.filter(v => v.length >= 1);
+}
+/** True when a and b differ by at most one insertion/deletion/substitution. */
+function editDistance1(a, b) {
+if (Math.abs(a.length - b.length) > 1) return false;
+let i = 0, j = 0, edits = 0;
+while (i < a.length && j < b.length) {
+if (a[i] === b[j]) { i++; j++; continue;}
+if (++edits > 1) return false;
+if (a.length > b.length) i++;
+else if (b.length > a.length) j++;
+else { i++; j++;}
+}
+return edits + (a.length - i) + (b.length - j) <= 1;
+}
+function artistFuzzy(s, a) {
+return s === a || (Math.min(s.length, a.length) >= 2 && containsEither(s, a)) ||
+(Math.min(s.length, a.length) >= 3 && editDistance1(s, a));
+}
+const INSTRUMENTAL = /伴奏|纯音乐|钢琴版|吉他版|instrumental|karaoke/i;
+
 /**
 * Search results that match the track on title AND artist, best first
 * (exact title before contained title, then closest recording length).
 * Candidates whose known length disagrees with the track by more than
 * the tolerance are dropped: same title and singer, other recording.
+* When the strict pass finds nothing, two relaxed passes run (see the
+* file header); they never run alongside strict hits, so a cover by
+* another singer cannot outrank or join the real recording.
 */
 function matchSongs(songs, track) {
 const title = normalize(plainTitle(track.title || ''));
 const fullTitle = normalize(track.title || '');
-const artists = (Array.isArray(track.artists) && track.artists.length? track.artists: [track.artist])
+const artistNames = Array.isArray(track.artists) && track.artists.length? track.artists: [track.artist];
+const artists = artistNames
 .reduce((all, a) => all.concat(artistAliases(a)), [])
 .map(a => normalize(a)).filter(Boolean);
 if (!title ||!artists.length) return [];
@@ -125,7 +204,7 @@ const fullName = normalize(song.name);
 let titleScore = 0;
 if (name === title || fullName === fullTitle) titleScore = 2;
 else if (Math.min(name.length, title.length) >= 2 && containsEither(name, title) &&
-!/伴奏|纯音乐|instrumental|karaoke/i.test(song.name)) titleScore = 1;
+!INSTRUMENTAL.test(song.name)) titleScore = 1;
 if (!titleScore) return;
 const singerMatch = song.singers.some(singer =>
 artistAliases(singer).map(normalize).some(s =>
@@ -135,8 +214,33 @@ const diff = durationMs && song.intervalMs? Math.abs(song.intervalMs - durationM
 if (durationMs && song.intervalMs && diff > DURATION_TOLERANCE_MS) return;
 ranked.push({ song, titleScore, diff});
 });
+if (ranked.length) {
 ranked.sort((a, b) => (b.titleScore - a.titleScore) || (a.diff - b.diff));
 return ranked.map(r => r.song);
+}
+/* Relaxed passes: exact bracket-stripped title is required, so only
+* the artist credit (pass 1) or the length (pass 2) may be fuzzy. */
+const core = titleCore(track.title || '');
+if (!core) return [];
+const trackVariants = artistNames.reduce((all, a) => all.concat(artistVariants(a)), []);
+const relaxed = [];
+(songs || []).forEach(song => {
+if (!song || titleCore(song.name) !== core) return;
+if (INSTRUMENTAL.test(song.name) && !INSTRUMENTAL.test(track.title || '')) return;
+const singerVariants = (song.singers || [])
+.reduce((all, s) => all.concat(artistVariants(s)), []);
+const exactArtist = singerVariants.some(s => trackVariants.indexOf(s) >= 0);
+const fuzzyArtist = exactArtist || singerVariants.some(s =>
+trackVariants.some(a => artistFuzzy(s, a)));
+if (!fuzzyArtist) return;
+const diff = durationMs && song.intervalMs? Math.abs(song.intervalMs - durationMs): 0;
+const known = durationMs && song.intervalMs;
+if (known && diff > DURATION_TOLERANCE_MS && !(exactArtist && diff <= 2 * DURATION_TOLERANCE_MS))
+return;
+relaxed.push({ song, tier: known && diff > DURATION_TOLERANCE_MS? 2: 1, diff});
+});
+relaxed.sort((a, b) => (a.tier - b.tier) || (a.diff - b.diff));
+return relaxed.map(r => r.song);
 }
 
 /* ---------- QRC decryption (non-standard 3DES, see header) ---------- */

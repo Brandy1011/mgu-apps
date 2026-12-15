@@ -337,6 +337,31 @@ async function testQq() {
     assert.deepStrictEqual(matchSongs(yySongs, yuanyang).map(s => s.songmid).sort(),
         ['midReal', 'midStage'], 'either side of the bracketed artist matches');
 
+    // Relaxed pass (only when strict finds nothing): bracketed version
+    // tags differ on both sides, artist credit split / one character
+    // off / romanised alias, or length up to 20 s apart. A cover by a
+    // different singer under the exact title is still refused.
+    const relaxedTrack = { title: '兰亭序（现场版）', artist: 'Jay Chou', durationMs: 253000 };
+    assert.deepStrictEqual(matchSongs([
+        { name: '兰亭序（Remix版）', songmid: 'midRemix', singers: ['周杰伦'], intervalMs: 252000 },
+        { name: '兰亭序', songmid: 'midCover2', singers: ['林俊杰'], intervalMs: 253000 },
+        { name: '兰亭序（伴奏）', songmid: 'midBacking2', singers: ['周杰伦'], intervalMs: 253000 },
+    ], relaxedTrack).map(s => s.songmid), ['midRemix'],
+        'bracket-stripped title + romanised alias artist matches, cover/backing refused');
+    assert.deepStrictEqual(matchSongs([
+        { name: '光年之外', songmid: 'midTypo', singers: ['邓紫棋'], intervalMs: 235000 },
+    ], { title: '光年之外', artist: '邓紫琪', durationMs: 235000 }).map(s => s.songmid),
+        ['midTypo'], 'one-character artist difference matches');
+    assert.deepStrictEqual(matchSongs([
+        { name: '光年之外', songmid: 'midWrongSinger', singers: ['林俊杰'], intervalMs: 235000 },
+    ], { title: '光年之外', artist: '邓紫棋', durationMs: 235000 }), [],
+        'exact title by another singer still refused');
+    assert.deepStrictEqual(matchSongs([
+        { name: '兰亭序', songmid: 'midLonger', singers: ['周杰伦'], intervalMs: 268000 },
+        { name: '兰亭序', songmid: 'midTooLong', singers: ['周杰伦'], intervalMs: 290000 },
+    ], track).map(s => s.songmid), ['midLonger'],
+        'exact title+artist within 20 s length matches, beyond refused');
+
     let mode = 'qrc';
     const http = fakeHttp(o => {
         if (o.host === 'c.y.qq.com' && o.path.indexOf('/soso/fcgi-bin/search_for_qq_cp?') === 0) {
