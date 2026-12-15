@@ -860,3 +860,33 @@ test('the start-conditions view renders real values', async t => {
     assert.match(lines, /Required OFF duration: 10 min/);
     assert.match(lines, /Final blocking reason: vehicle not drive-ready/);
 });
+
+// --- 0.5.7: a seat that reports ON once right after wake-up --------------
+// 15 December log: E432 reported ON 16 s after ignition, the app marked the
+// driver seat as manual after a single reading and never sent ON.
+test('G21: one early "already ON" seat reading is re-checked, then ON is sent', async t => {
+    withTimers(t);
+    // The seat reports ON only while the first ON attempt is planned.
+    let app = null;
+    const plans = () => app ? app.kinds('PLAN').filter(e => /Driver seat ON/.test(e.message)).length : 0;
+    const car = Object.assign({}, G21, {
+        '40:e432': () => plans() === 1 ? pos(0xE432, 1, 3, 20, 20, 0, 0, 0, 0, 0) : G21['40:e432'],
+    });
+    app = boot(t, car, { wheelAuto: false, seatPassenger: false });
+    await app.drive(93);
+    await app.tick(60000);
+    assert(app.kinds('ALREADY ON?').some(e => /Driver seat reports level 3/.test(e.message)));
+    assert.equal(app.kinds('MANUAL ON').length, 0);
+    assert(wrote(app, 0xE432).some(w => w.data[2] === 3), 'driver seat ON sent after the re-check');
+});
+
+test('G21: a seat that stays ON on re-check is left to the driver', async t => {
+    withTimers(t);
+    const car = Object.assign({}, G21, { '40:e432': pos(0xE432, 1, 2, 20, 20, 0, 0, 0, 0, 0) });
+    const app = boot(t, car, { wheelAuto: false, seatPassenger: false });
+    await app.drive(93);
+    await app.tick(60000);
+    assert(app.kinds('ALREADY ON?').length >= 1);
+    assert(app.kinds('MANUAL ON').some(e => /Driver seat still reports level 2/.test(e.message)));
+    assert.equal(wrote(app, 0xE432).length, 0, 'no write over a manual seat setting');
+});

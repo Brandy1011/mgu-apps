@@ -1,5 +1,9 @@
 # Heating Comfort changelog
 
+## 0.5.7
+
+- Fix: a seat was given up after one reading. When the BDC reported the seat as already ON right before the first ON (log of 15 December: driver seat, 16 s after ignition), the app treated it as a manual setting, sent nothing and made no further attempt; the seat stayed cold. The app now logs `ALREADY ON?` with the raw reply, forces a fresh read at least 4 s later and sends ON if the seat is OFF by then. Only if the seat still reports ON is it left to the driver (`MANUAL ON`, with the raw reply).
+
 ## 0.5.6
 
 - Fix: AutoHeat could never start after an `ENTRY_POINT` process start. The new-cycle and resume paths required `startReason === 'AUTOSTART'`, but the MGU also starts autostart apps with `ENTRY_POINT` (the runtime then opens the last entry itself, which is why the log showed `UI OPEN` one second after the process start). The start reason is now diagnostic only.

@@ -20,6 +20,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const SEAT_MODULE_STOP_MAX_AGE_MS = 110000;
 const WHEEL_START_READ_MS = 2000;
 const WHEEL_STATUS_READ_MS = 15000;
+const ALREADY_ON_RECHECK_MS = 4000;
 
 mgu.run({
     startBeforeScreen: true,
@@ -75,6 +76,7 @@ mgu.run({
         let vehicleReportsOn = false;
         const pendingStops = new Set();
         const stopAttempts = new Map();
+        const alreadyOnSeen = new Map();
         let firstUiAt = 0, uiOpenCount = 0, cancelGeneration = 0;
         let lastVehicleRaw = '', lastVehicleLogAt = 0, latestVehicleRaw = '';
         let tab = 0, busy = false, statusBusy = false, statusAt = 0;
@@ -628,6 +630,26 @@ mgu.run({
                     const current = bdcLevel(did);
                     if (current === null) { intent.retryable = true; return { ok: false }; }
                     if (current > 0) {
+                        // A single "already ON" reading right after wake-up is not
+                        // proof of a manual change (seen 2026-12-15: driver seat
+                        // reported ON 16 s after ignition, never heated, and the
+                        // app gave up after one attempt). Re-check at least 4 s
+                        // later before handing the heater to the driver.
+                        const seen = alreadyOnSeen.get(intent.device);
+                        const raw = ctl.readbacks[did] && ctl.readbacks[did].raw || '';
+                        if (!seen || seen.ignition !== ignition || Date.now() - seen.at < ALREADY_ON_RECHECK_MS) {
+                            if (!seen || seen.ignition !== ignition)
+                                alreadyOnSeen.set(intent.device, { ignition, at: Date.now() });
+                            record('ALREADY ON?', intent.device + ' reports level ' + current +
+                                ' before our ON; re-check before treating it as manual | ' + raw);
+                            // Force a fresh 22 read for the re-check (no cached reply).
+                            ctl.invalidate(did);
+                            intent.retryable = true;
+                            return { ok: false };
+                        }
+                        alreadyOnSeen.delete(intent.device);
+                        record('MANUAL ON', intent.device + ' still reports level ' + current +
+                            ' on re-check; left to the driver | ' + raw);
                         markChannel(intent.device, 'manual');
                         deviceStatus.set(intent.device, { level: current, source: 'BDC ' + did.toString(16).toUpperCase(), at: Date.now() });
                         return { ok: false };
