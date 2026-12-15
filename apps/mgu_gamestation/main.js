@@ -595,7 +595,7 @@ mgu.run({
             return {title: session ? session.title : '', kind: session ? session.kind : '',
                 paused: !!(session && (session.paused || !mayRun())), moving: !parked(),
                 lock: lock(), gameMenu: page === PAGE.PLAY && displayMode !== 'standard', controllerMode: mode(), players: session ? byId[session.kind].players : 2,
-                sound: audioOn() && ctx.settings.get('audioOutput') !== 'legacy'};
+                sound: audioOn() && ctx.settings.get('audioOutput') === 'phone'};
         }
         server = new ControllerServer(ctx.dataDir, {
             upload: (kind, name) => { refreshCounts(); say('Game added from a phone: ' + name); },
@@ -734,9 +734,9 @@ mgu.run({
                     value: !useIDrive() ? 'Not used in this setup' : idrive.live() ? 'Knob events received' : 'No knob events yet'},
                 {name: 'Vehicle', state: parked() ? 'ok' : lock() === 'moving' ? 'bad' : 'wait',
                     value: parked() ? 'Parked, games allowed' : lockHint()},
-                {name: 'Game sound', state: !audioOn() || ctx.settings.get('audioOutput') === 'legacy' ? 'off' : server.soundListening() ? 'ok' : 'wait',
+                {name: 'Game sound', state: !audioOn() ? 'off' : ctx.settings.get('audioOutput') !== 'phone' ? 'ok' : server.soundListening() ? 'ok' : 'wait',
                     value: !audioOn() ? 'Off in Settings' : ctx.settings.get('audioOutput') === 'legacy' ? 'Previously configured PCM' :
-                        server.soundListening() ? 'Playing on a phone' : 'Tap Sound on a phone'},
+                        ctx.settings.get('audioOutput') !== 'phone' ? 'Car speakers' : server.soundListening() ? 'Playing on a phone' : 'Tap Sound on a phone'},
                 {name: 'Game', state: session ? 'ok' : 'off', value: session ? session.title + (session.paused ? ' (paused)' : '') : 'None running'},
             ];
             return {mode: m, slots, rows, ready, blocked};
@@ -792,7 +792,8 @@ mgu.run({
             const audioRows = [
                 ['Audio output', d.backend + ' / ' + d.state],
                 ['Phone sound', d.phone.listening ? 'On / ' + d.phone.sent + ' frames sent / ' + d.phone.drops + ' dropped' : 'Off (tap Sound on a paired phone)'],
-                ['BMW source', route.source ? route.source + ' / ID ' + route.sourceID : 'Dedicated source unconfirmed'],
+                ['BMW source', route.source ? route.source + ' / ID ' + route.sourceID + (route.device ? ' / ' + route.device : '') : 'Not yet discovered'],
+                ['Audio service', require('./audio_socket').serviceUp() ? 'mgu-gamestation-audio running' : 'Not running (Store tool mgu-gamestation-audio 0.3.0)'],
                 ['BMW sink', route.sink ? route.sink + ' / ID ' + route.sinkID : '-'],
                 ['Connection', route.state + (route.connectionID ? ' / ID ' + route.connectionID : '')],
                 ['ALSA endpoint', d.device || '-'],

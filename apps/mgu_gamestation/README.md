@@ -1,6 +1,17 @@
-# MGU GameStation 0.13.0
+# MGU GameStation 0.14.0
 
 GameStation runs retro games offline on BMW iDrive 7 with the MGU Node.js 8 OAP runtime. The BMW screen renders the games. The app-menu icon uses 98 × 81 visible artwork centred in its 140 × 140 transparent canvas. Phones provide controls and ROM management over the car's local Wi-Fi. Bring your own legally obtained ROMs.
+
+## New in 0.14.0: game sound on the car speakers
+
+**Game Audio Output → Auto** now plays the game sound through the car's own speakers, the way Moonride (JustAnotherPU's game streaming app) does for its live PC sound: stock BMW firmware has no `GameStationMedia` source, but it has Baidu CarLife's source **CarLifeMedia** (ID 287), which is unused outside China and normally reported unavailable. While a game plays, GameStation marks it available on AudioManager's routing side (`RoutingControlObserver.hookSourceAvailablityStatusChange`, without which a connect stays `CS_CONNECTING`), connects it to `MediaSink_Front` and plays live 48 kHz stereo into `plug:smartx:CarLifeMedia_CF_48_STEREO`. On pause, focus loss, moving off, game switch or exit it disconnects only its own connection and marks the source unavailable again. A `CarLifeMedia` connection left behind by a crash or power-off is cleared on the next start.
+
+- Like any media source, the game takes the speakers over from radio, USB or CarPlay music while it plays (CarPlay stays connected; navigation prompts, calls and warnings keep their own channels). If the driver switches to another source during a game, GameStation does **not** take the speakers back on its own: pause and resume the game for that.
+- Writing to SmartX needs group `mgu_alsa`, which the app's user does not have. The Store tool **GameStation PCM Output 0.3.0** (`mgu-gamestation-audio`) therefore now runs a small service (user `nobody`, groups `mgu_alsa` and the app group; Unix socket 0660 in `/run/mgu-gamestation-audio/`) that plays the app's PCM with the existing helper. The helper still refuses every other CarLife, CarPlay, phone, navigation or warning endpoint; only `CarLifeMedia_CF_48_STEREO` was added. Install the update from the Store (it comes as a dependency); without the service the app falls back to its own child process.
+- A dedicated `GameStationMedia` source, where an integrator provides one, is still used first.
+- **Paired phone only** keeps the 0.13.0 phone sound (Sound button on the phone page); Auto no longer sends sound to a phone.
+- **Diagnostics → Audio diagnostics** shows the BMW source, its endpoint and whether the audio service runs.
+- Not yet confirmed in a car with GameStation: Moonride measured `CS_CONNECTED` in under a second and real-time reads of the port; GameStation uses the same source, sink and endpoint.
 
 ## New in 0.13.0: game sound on the phone, absolute fullscreen
 
@@ -96,7 +107,7 @@ Deleting a ROM preserves `data/saves/<system>/<file>.sav` and all save states. A
 
 0.7.0 defaulted to audio off. With audio enabled, it still needed `audio-device.txt` and an external route already in place. An absent device file kept the PCM process closed. The cause on any specific head unit requires its runtime diagnostics.
 
-**Game Audio Output → Auto** sends the sound to a paired phone that has **Sound** on (see 0.13.0); without one it looks for the dedicated **GameStationMedia** profile described below. **Paired phone only** uses only the phone. **Game Audio Enabled** defaults on for fresh settings. Existing settings, including an explicit mute and Game Volume, are preserved. **Previously configured PCM** reuses an existing dedicated `audio-device.txt` endpoint with operator-supplied routing. **Off** closes the output. Initial game volume is 30%. The vehicle's normal volume control remains available. The speaker test is under **Diagnostics → Audio diagnostics → Test Speaker**, or open Audio Diagnostics from Settings. The test sends a low-level reference tone for up to 0.8 seconds after routing and ALSA negotiation. Setup and test time together are bounded to nine seconds. It can be stopped and does not save a new volume.
+**Game Audio Output → Auto** plays through the car speakers: the dedicated **GameStationMedia** profile described below where it exists, otherwise **CarLifeMedia** as described under 0.14.0. **Paired phone only** sends the sound to a paired phone that has **Sound** on (see 0.13.0). **Game Audio Enabled** defaults on for fresh settings. Existing settings, including an explicit mute and Game Volume, are preserved. **Previously configured PCM** reuses an existing dedicated `audio-device.txt` endpoint with operator-supplied routing. **Off** closes the output. Initial game volume is 30%. The vehicle's normal volume control remains available. The speaker test is under **Diagnostics → Audio diagnostics → Test Speaker**, or open Audio Diagnostics from Settings. The test sends a low-level reference tone for up to 0.8 seconds after routing and ALSA negotiation. Setup and test time together are bounded to nine seconds. It can be stopped and does not save a new volume.
 
 Auto requires all of the following on the head unit:
 

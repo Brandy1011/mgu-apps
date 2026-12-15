@@ -10,11 +10,11 @@ const STOP_MS = 120;
 const MAX_ATTEMPTS = 4;
 const HELPER = '/var/opt/mgu-gamestation-audio/current/mgu-gamestation-audio';
 const MAX_PENDING = RATE * 4 / 25;
-// Game sound for a paired phone (Settings > Game Audio Output > Phone / Auto): 24 kHz stereo S16_LE
-// over the controller WebSocket. The phone plays it, through the car's speakers when it is connected
-// by Bluetooth or CarPlay. Stock BMW firmware offers no free AudioManager source for a live PCM stream.
+// Game sound for a paired phone (Settings > Game Audio Output > Paired phone only): 24 kHz stereo S16_LE
+// over the controller WebSocket. Auto plays through the car's speakers instead (audio_route.js).
 const PHONE_RATE = 24000;
 const {readFrontSource} = require('./audio_route');
+const {serviceUp, spawnService, probeService} = require('./audio_socket');
 
 class PcmConverter {
     constructor() { this.reset(); }
@@ -91,9 +91,11 @@ class AudioOutput {
     constructor(dataDir, options) {
         const opts = options || {};
         this.readDevice = opts.readDevice || (() => readDevice(dataDir));
-        this.spawn = opts.spawn || spawn;
+        // The service (Store tool mgu-gamestation-audio 0.3.0) holds the SmartX group; without it the helper
+        // runs as the app's own child (works only for endpoints the app's uid may open).
+        this.spawn = opts.spawn || ((command, args, o) => serviceUp() ? spawnService('play', args[0]) : spawn(command, args, o));
         this.command = opts.command || HELPER;
-        this.probe = opts.probe || (device => new Promise((resolve, reject) => {
+        this.probe = opts.probe || (device => serviceUp() ? probeService(device) : new Promise((resolve, reject) => {
             execFile(this.command, ['--probe', device], {timeout: 1800, killSignal: 'SIGKILL', maxBuffer: 4096},
                 (error, _, stderr) => error ? reject(new Error('ALSA endpoint: ' +
                     (String(stderr || '').trim().slice(-200) || error.message))) : resolve());
@@ -127,9 +129,9 @@ class AudioOutput {
         this.phoneCarry = Buffer.alloc(0);
         this.phoneSent = this.phoneDrops = this.phoneAt = 0;
     }
-    /** The game sound goes to a phone: output Phone, or Auto while a phone has its sound on. */
+    /** The game sound goes to a phone: output "Paired phone only" and a phone has its sound on. */
     usingPhone() {
-        return !!this.phone && (this.mode === 'phone' || this.mode === 'auto') && !!this.phone.listening();
+        return !!this.phone && this.mode === 'phone' && !!this.phone.listening();
     }
     configure(enabled, percent, mode) {
         const on = enabled === true, volume = Math.max(0, Math.min(1, Number(percent) / 100 || 0));
@@ -147,6 +149,7 @@ class AudioOutput {
         }
         if (!this.active) {
             this.active = true;
+            if (this.router) this.router.taken = false;     // a new play interval may take the car's speakers again
             this.device = this.mode === 'legacy' ? this.readDevice() : '';
             this.resetCounters();
             this.failed = false;
@@ -220,7 +223,7 @@ class AudioOutput {
         const child = this.spawn(this.command, [this.device], {stdio: ['pipe', 'pipe', 'pipe']});
         this.child = child;
         child.pcmStats = null;
-        if (this.waitForOpen) this.readyTimer = setTimeout(() => this.fail(child, 'ALSA setup timed out'), 2000);
+        if (this.waitForOpen || child.awaitStats) this.readyTimer = setTimeout(() => this.fail(child, 'ALSA setup timed out'), 2000);
         let report = '';
         child.on('error', e => this.fail(child, e.message));
         child.stdin.on('error', e => { if (e.code !== 'EPIPE') this.fail(child, e.message); });
@@ -282,7 +285,7 @@ class AudioOutput {
         if (!this.acceptsPcm()) return false;
         try {
             const now = this.now(), child = this.child || this.start();
-            if (this.waitForOpen && !child.pcmStats) return false;
+            if ((this.waitForOpen || child.awaitStats) && !child.pcmStats) return false;
             const pending = child.stdin.writableLength === undefined ? child.stdin._writableState.length : child.stdin.writableLength;
             if (pending > 0 || this.lastWrite && (now - this.lastWrite > 120 || now < this.lastWrite)) {
                 this.dropped++;

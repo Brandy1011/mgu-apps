@@ -1,12 +1,42 @@
 {
   "id": "mgu-gamestation-audio",
   "kind": "tool",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "title": "GameStation PCM Output",
-  "description": "On-demand 48 kHz stereo ALSA output for GameStation with a bounded PCM queue and endpoint probe",
-  "mguHmi": ["ID7"],
+  "description": "48 kHz stereo PCM for GameStation into the car speakers: a small service (nobody, group mgu_alsa) plays into the SmartX endpoint GameStation routes with AudioManager (CarLifeMedia, as Moonride does), with a bounded queue and endpoint probe",
+  "mguHmi": [
+    "ID7"
+  ],
   "files": [
-    {"path": "mgu-gamestation-audio", "mode": "0755"},
-    {"path": "LICENSE", "mode": "0644"}
+    {
+      "path": "mgu-gamestation-audio",
+      "mode": "0755"
+    },
+    {
+      "path": "server.js",
+      "mode": "0644"
+    },
+    {
+      "path": "LICENSE",
+      "mode": "0644"
+    }
+  ],
+  "units": [
+    {
+      "name": "mgu-gamestation-audio.service",
+      "from": "mgu-gamestation-audio.service"
+    }
+  ],
+  "enable": [
+    {
+      "unit": "mgu-gamestation-audio.service",
+      "target": "multi-user.target"
+    }
+  ],
+  "recmgr": [
+    "mgu-gamestation-audio"
+  ],
+  "restart": [
+    "mgu-gamestation-audio.service"
   ]
 }

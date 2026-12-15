@@ -2,7 +2,7 @@
   "id": "mgu_gamestation",
   "title": "MGU GameStation",
   "description": "Offline retro games with GPU fullscreen, game audio, iDrive or phone controls and local saves. Parked only.",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "vendor": "G21 Offline Lab",
   "loggingId": "OAG1",
   "iconGlyph": "GAME",
@@ -11,7 +11,7 @@
   "signals": {
     "org.genivi.am.commandinterface.CommandControl": {
       "_instances": "1",
-      "_optional": "Dedicated GameStation PCM route",
+      "_optional": "Game audio route (GameStationMedia or CarLifeMedia)",
       "_methods": [
         "getListMainSources",
         "getListMainSinks",
@@ -25,6 +25,13 @@
     },
     "de.bmw.infotainment.controlelements.FrontCCU": {
       "statusRotaryEncoderState": "rs"
+    },
+    "org.genivi.am.routinginterface.RoutingControlObserver": {
+      "_instances": "1",
+      "_optional": "Marks CarLifeMedia available while a game plays (as Moonride)",
+      "_methods": [
+        "hookSourceAvailablityStatusChange"
+      ]
     }
   },
   "screens": [
@@ -349,7 +356,7 @@
       "options": [
         [
           "auto",
-          "Auto (phone with Sound on, else BMW route)"
+          "Auto (car speakers)"
         ],
         [
           "phone",

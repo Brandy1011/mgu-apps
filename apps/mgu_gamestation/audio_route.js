@@ -1,12 +1,23 @@
 'use strict';
 
-// This profile is reserved for GameStation by the head-unit integrator. A media
-// name alone is not a mapping to a PCM device. The helper must also negotiate
-// the declared endpoint before it accepts any samples.
+// Where the game sound enters the car's AudioManager, in order:
+// - GameStationMedia: a source an integrator reserved for GameStation (not on stock firmware).
+// - CarLifeMedia (287): Baidu CarLife's source, only used in China. As Moonride (JustAnotherPU) does for
+//   its streamed PC sound, GameStation marks it available on the routing side while a game plays
+//   (RoutingControlObserver.hookSourceAvailablityStatusChange: without it a connect stays CS_CONNECTING),
+//   connects it to the front speakers and plays live PCM into plug:smartx:CarLifeMedia_CF_48_STEREO;
+//   afterwards it disconnects its own connection and marks the source unavailable again. Like any
+//   entertainment source it takes the speakers over from radio or CarPlay music while it plays.
+// A media name alone is not a mapping to a PCM device: the helper must also negotiate the endpoint.
 const COMMAND = 'org.genivi.am.commandinterface.CommandControl';
-const SOURCE = 'GameStationMedia';
+const ROUTING = 'org.genivi.am.routinginterface.RoutingControlObserver';
 const SINK = 'MediaSink_Front';
 const DEVICE = 'smartx:GameStationMedia_CF_48_STEREO';
+const CARLIFE_DEVICE = 'plug:smartx:CarLifeMedia_CF_48_STEREO';
+const CANDIDATES = [
+    {source: 'GameStationMedia', device: DEVICE, shared: false},
+    {source: 'CarLifeMedia', device: CARLIFE_DEVICE, shared: true},
+];
 const TIMEOUT = 1800;
 const ok = r => r && (r.amError === 'E_OK' || r.amError === 0);
 const id = n => Number.isInteger(n) && n > 0 && n <= 65535;
@@ -45,6 +56,30 @@ class AudioRoute {
         this.owner = null;
         this.uncertain = false;
         this.info = {state: 'Idle'};
+        this.routing = null;
+        this.advertised = null;     // sourceID marked available by us
+        this.taken = false;         // the car switched our shared source away: no automatic take-back
+        this.shared = false;
+    }
+    /** Mark sourceID available / unavailable on AudioManager's routing side (as CarLife would). */
+    async advertise(sourceID, on) {
+        if (!this.routing) {
+            const p = await this.signals.proxy(ROUTING, '1');
+            if (typeof this.signals.onAvailable === 'function')
+                await new Promise(resolve => {
+                    const t = setTimeout(resolve, 1500);
+                    try { this.signals.onAvailable(p, a => { if (a) { clearTimeout(t); resolve(); } }); } catch (_) { clearTimeout(t); resolve(); }
+                });
+            this.routing = p;
+        }
+        await this.signals.call(this.routing, 'hookSourceAvailablityStatusChange',
+            {sourceID, availability: {availability: on ? 'A_AVAILABLE' : 'A_UNAVAILABLE', availabilityReason: 0}}, TIMEOUT);
+        this.advertised = on ? sourceID : null;
+    }
+    async unadvertise() {
+        if (this.advertised === null) return;
+        const sourceID = this.advertised;
+        try { await this.advertise(sourceID, false); } catch (_) { this.advertised = null; }
     }
     async links() {
         const links = await connections(this.signals, this.proxy);
@@ -56,8 +91,9 @@ class AudioRoute {
         return !!this.owner && linkId(c) === this.owner.id && c.sourceID === this.owner.source && c.sinkID === this.owner.sink;
     }
     foreign(links) {
+        // a shared source changes the speakers' source like any media source: only its own other links count
         return links.some(c => live(c) && !this.matches(c) &&
-            (c.sourceID === this.info.sourceID || c.sinkID === this.info.sinkID));
+            (c.sourceID === this.info.sourceID || !this.shared && c.sinkID === this.info.sinkID));
     }
     async acquire(allowed, probe) {
         if (this.uncertain) throw new Error('BMW connect unconfirmed; restart after checking the front route');
@@ -73,16 +109,36 @@ class AudioRoute {
             } finally { clearTimeout(timeout); }
         }
         if (!allowed()) return null;
-        const source = unique(await sources(this.signals, this.proxy), SOURCE, 'sourceID');
-        Object.assign(this.info, {source: source.name, sourceID: source.sourceID});
+        try { return await this.connectRoute(allowed, probe); }
+        finally { if (!this.owner) await this.unadvertise(); }
+    }
+    async connectRoute(allowed, probe) {
+        const rows = await sources(this.signals, this.proxy);
+        const pick = CANDIDATES.find(c => rows.filter(row => row.name === c.source).length === 1);
+        if (!pick) throw new Error('AudioManager: ' + CANDIDATES.map(c => c.source).join(' / ') + ' missing or ambiguous');
+        if (pick.shared && this.taken) throw new Error('Car audio switched to another source: pause and resume the game to take it back');
+        const source = unique(rows, pick.source, 'sourceID');
+        this.shared = pick.shared;
+        Object.assign(this.info, {source: source.name, sourceID: source.sourceID, device: pick.device});
         const sink = unique(await sinks(this.signals, this.proxy), SINK, 'sinkID');
         Object.assign(this.info, {sink: sink.name, sinkID: sink.sinkID});
-        if (!available(source) || !available(sink)) throw new Error('Dedicated BMW audio route unavailable');
+        if (!available(sink)) throw new Error('BMW front speakers unavailable');
+        if (!available(source)) {
+            if (!pick.shared) throw new Error('Dedicated BMW audio route unavailable');
+            this.info.state = 'Marking ' + pick.source + ' available';
+            await this.advertise(source.sourceID, true);
+            if (!allowed()) return null;
+        }
+        if (pick.shared) {
+            // a connection of this source left by a crash or a power-off (no other app uses it outside China)
+            for (const c of (await this.links()).filter(c => c.sourceID === source.sourceID && live(c) && !this.matches(c)))
+                await this.signals.call(this.proxy, 'disconnect', {mainConnectionID: linkId(c)}, TIMEOUT);
+        }
         // Reject every occupied or transitional state and never restore another app's route.
         if (this.foreign(await this.links())) throw new Error('BMW audio source or front sink occupied');
         if (!allowed()) return null;
         this.info.state = 'Checking ALSA endpoint';
-        await probe(DEVICE);
+        await probe(pick.device);
         if (!allowed()) return null;
         const before = await this.links();
         if (this.foreign(before)) throw new Error('BMW audio source or front sink occupied');
@@ -99,22 +155,27 @@ class AudioRoute {
             throw new Error('AudioManager did not confirm a new GameStation connection');
         this.owner = {id: response.mainConnectionID, source: source.sourceID, sink: sink.sinkID};
         this.info.connectionID = this.owner.id;
-        for (let i = 0; i < 4 && allowed(); i++) {
-            if (await this.check()) return allowed() ? DEVICE : null;
-            if (i < 3) await this.wait(180);
+        for (let i = 0; i < 8 && allowed(); i++) {
+            if (await this.check(true)) return allowed() ? pick.device : null;
+            if (i < 7) await this.wait(180);
         }
         if (allowed()) throw new Error('BMW GameStation audio connection timed out');
         return null;
     }
-    async check() {
+    async check(starting) {
         const links = await this.links();
         if (this.foreign(links)) throw new Error('Another BMW audio route is active');
         const own = links.find(c => this.matches(c));
         this.info.state = own && connected(own) ? 'Connected' : 'Connecting / unavailable';
+        // the driver picked radio or CarPlay: our shared source was switched away; it stays theirs
+        if (!starting && this.shared && (!own || !live(own))) {
+            this.taken = true;
+            throw new Error('Car audio switched to another source: pause and resume the game to take it back');
+        }
         return !!own && connected(own);
     }
     async release() {
-        if (!this.owner) return;
+        if (!this.owner) return this.unadvertise();
         this.info.state = 'Releasing';
         const {id} = this.owner;
         if ((await this.links()).some(c => this.matches(c) && live(c))) {
@@ -129,6 +190,7 @@ class AudioRoute {
         this.owner = null;
         this.info.connectionID = null;
         this.info.state = 'Released';
+        await this.unadvertise();
     }
 }
 
@@ -145,4 +207,4 @@ async function readFrontSource(signals) {
         }).join(', ') || 'No active front route';
 }
 
-module.exports = {AudioRoute, readFrontSource, DEVICE};
+module.exports = {AudioRoute, readFrontSource, DEVICE, CARLIFE_DEVICE, CANDIDATES};

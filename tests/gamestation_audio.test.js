@@ -7,7 +7,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const {spawn, spawnSync} = require('child_process');
-const {AudioRoute, DEVICE} = require('../apps/mgu_gamestation/audio_route');
+const {AudioRoute, DEVICE, CARLIFE_DEVICE} = require('../apps/mgu_gamestation/audio_route');
 const {AudioOutput, PcmConverter, readFrontSource, halfRate, HELPER} = require('../apps/mgu_gamestation/audio');
 const {ControllerServer} = require('../apps/mgu_gamestation/controller_server');
 
@@ -177,7 +177,7 @@ async function checkRouting() {
     await rejects(a.route.acquire(allowed, a.probe), /unrecognized/);
     assert.ok(!a.methods.includes('connect'));
     a.links.length = 0;
-    a.source = 'CarLifeMedia';
+    a.source = 'SomethingElse';
     await rejects(a.route.acquire(allowed, a.probe), /missing or ambiguous/);
     a.source = 'GameStationMedia';
     const unknown = audioManager();
@@ -219,6 +219,66 @@ async function checkRouting() {
     assert.strictEqual(audio.acceptsPcm(), false);
     assert.deepStrictEqual(interrupted.links, []);
     assert.ok(interrupted.methods.includes('disconnect'));
+}
+/** Stock firmware: no GameStationMedia; CarLifeMedia (unavailable without a CarLife phone) as Moonride uses it. */
+async function checkCarLife() {
+    const methods = [], allowed = () => true;
+    const unavailable = {availability: 'A_UNAVAILABLE'}, ok = {availability: 'A_AVAILABLE'};
+    let links = [{mainConnectionID: 9, sourceID: 44, sinkID: 1024, connectionState: 'CS_CONNECTED'},       // CarPlay music
+        {mainConnectionID: 5, sourceID: 287, sinkID: 1024, connectionState: 'CS_CONNECTED'}];              // left by a crash
+    let marked = false;
+    const signals = {
+        proxy: async iface => ({iface}),
+        async call(p, method, args) {
+            methods.push(method);
+            if (method === 'hookSourceAvailablityStatusChange') {
+                assert.strictEqual(p.iface, 'org.genivi.am.routinginterface.RoutingControlObserver');
+                assert.strictEqual(args.sourceID, 287);
+                marked = args.availability.availability === 'A_AVAILABLE';
+                return {};
+            }
+            if (method === 'getListMainSources') return {amError: 0, listMainSources: [
+                {sourceID: 287, name: 'CarLifeMedia', availability: marked ? ok : unavailable}, {sourceID: 44, name: 'CarPlayMedia', availability: ok}]};
+            if (method === 'getListMainSinks') return {amError: 0, listMainSinks: [{sinkID: 1024, name: 'MediaSink_Front', availability: ok}]};
+            if (method === 'getListMainConnections') return {amError: 0, listConnections: links.slice()};
+            if (method === 'connect') {
+                assert.ok(marked, 'marked available before the connect');
+                assert.deepStrictEqual(args, {sourceID: 287, sinkID: 1024});
+                links.push({mainConnectionID: 40, sourceID: 287, sinkID: 1024, connectionState: 'CS_CONNECTED'});
+                return {amError: 'E_OK', mainConnectionID: 40};
+            }
+            assert.strictEqual(method, 'disconnect');
+            links = links.filter(c => c.mainConnectionID !== args.mainConnectionID);
+            return {amError: 'E_OK'};
+        },
+    };
+    const route = new AudioRoute(signals, {wait: async () => {}});
+    const probed = [];
+    assert.strictEqual(await route.acquire(allowed, async d => { probed.push(d); }), CARLIFE_DEVICE);
+    assert.deepStrictEqual(probed, ['plug:smartx:CarLifeMedia_CF_48_STEREO']);
+    assert.deepStrictEqual(links.map(c => c.mainConnectionID), [9, 40], 'the leftover 287 link goes, CarPlay is left alone');
+    assert.strictEqual(route.info.state, 'Connected');
+    assert.ok(await route.check());
+    await route.release();
+    assert.deepStrictEqual(links.map(c => c.mainConnectionID), [9], 'only our own connection is disconnected');
+    assert.strictEqual(marked, false, 'CarLifeMedia is unavailable again afterwards');
+
+    // the driver switches to radio while playing: no automatic take-back until the next play interval
+    await route.acquire(allowed, async () => {});
+    links = links.filter(c => c.mainConnectionID !== 40);
+    await rejects(route.check(), /switched to another source/);
+    await route.release();
+    assert.strictEqual(marked, false);
+    await rejects(route.acquire(allowed, async () => {}), /pause and resume/);
+    route.taken = false;
+    assert.strictEqual(await route.acquire(allowed, async () => {}), CARLIFE_DEVICE);
+    await route.release();
+
+    // a failed probe leaves nothing marked available
+    await rejects(route.acquire(allowed, async () => { throw Error('ALSA endpoint: permission denied'); }), /permission denied/);
+    assert.strictEqual(marked, false);
+    assert.ok(!route.owner);
+    console.log('ok: CarLifeMedia route (as Moonride): mark available, sweep leftover, connect, release, no take-back');
 }
 async function checkRoutedOutput() {
     const a = audioManager(), children = [];
@@ -359,15 +419,15 @@ async function checkPhone() {
     assert.strictEqual(out.write(block), false, 'a lagging phone drops blocks');
     assert.strictEqual(out.diagnostics().phone.drops, 1);
     ok = true;
-    // Auto: the phone wins while it listens; without one the BMW route is tried
+    // Auto: the car's speakers, even while a phone has its sound on
     out.configure(true, 100, 'auto');
     out.setActive(true);
-    assert.strictEqual(out.write(block), true);
-    assert.deepStrictEqual(spawned, []);
-    listening = false;
-    out.setActive(true);
     await new Promise(resolve => setImmediate(resolve));
-    assert.deepStrictEqual(spawned, ['acquire'], 'auto falls back to the dedicated BMW route');
+    assert.strictEqual(out.usingPhone(), false);
+    assert.deepStrictEqual(spawned, ['acquire'], 'auto goes to the BMW route');
+    const before = sent.length;
+    out.write(block);
+    assert.strictEqual(sent.length, before, 'nothing to the phone in auto');
     out.stop();
     console.log('ok: game sound to a phone: 24 kHz stereo, auto preference, drops, diagnostics');
 }
@@ -407,6 +467,6 @@ function checkPhoneServer() {
 checkPcm();
 checkOutput();
 checkPhoneServer();
-checkPhone().then(checkSource).then(checkRouting).then(checkRoutedOutput).then(checkNative).then(
+checkPhone().then(checkSource).then(checkRouting).then(checkCarLife).then(checkRoutedOutput).then(checkNative).then(
     () => console.log('ok: PCM resampling, mono/stereo, volume, pause, errors, bounded output and owned route lifecycle'),
     error => { console.error(error); process.exitCode = 1; });

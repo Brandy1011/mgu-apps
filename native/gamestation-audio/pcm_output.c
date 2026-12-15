@@ -93,8 +93,13 @@ static int usable_device(const char *name) {
     lower[length] = '\0';
     if (strstr(lower, "default") || strstr(lower, "dmix") || !strncmp(lower, "hw:", 3) ||
         !strncmp(lower, "plughw:", 7) || !strncmp(lower, "plug:hw:", 8)) return 0;
-    for (i = 0; i < sizeof(reserved) / sizeof(reserved[0]); i++)
+    for (i = 0; i < sizeof(reserved) / sizeof(reserved[0]); i++) {
+        /* CarLifeMedia (source 287) is unused outside China: GameStation advertises and connects it
+         * itself (as Moonride does) and may play into exactly its SmartX endpoint, nothing else of CarLife. */
+        if (!strcmp(reserved[i], "carlife") && (!strcmp(lower, "smartx:carlifemedia_cf_48_stereo") ||
+            !strcmp(lower, "plug:smartx:carlifemedia_cf_48_stereo"))) continue;
         if (strstr(lower, reserved[i])) return 0;
+    }
     return 1;
 }
 

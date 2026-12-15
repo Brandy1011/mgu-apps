@@ -1,0 +1,22 @@
+[Unit]
+Description=GameStation PCM output to the car speakers (SmartX)
+After=oapcontroller.service
+RequiresMountsFor=/var/opt
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/node /var/opt/mgu-gamestation-audio/current/server.js
+# nobody + mgu_alsa: the SmartX shared memory; group 12202 (tm_oap_app): only the app reaches the socket (0660)
+User=nobody
+Group=12202
+SupplementaryGroups=mgu_alsa
+UMask=0007
+RuntimeDirectory=mgu-gamestation-audio
+RuntimeDirectoryMode=0750
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target
