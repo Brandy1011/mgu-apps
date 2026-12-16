@@ -26,7 +26,7 @@ mgu.run({
     async start(ctx) {
         const log = ctx.log;
         const ui = makeUi(G, kitCanvas);
-        const diagnostics = new Diagnostics(ctx.dataDir, ctx.spec && ctx.spec.version || '0.4.0');
+        const diagnostics = new Diagnostics(ctx.dataDir, ctx.spec && ctx.spec.version || '0.4.1');
         const record = (level, event, detail) => diagnostics.add(level, event, detail);
         const guard = new ParkedGuard();
         const links = new LinkStore(ctx.dataDir);

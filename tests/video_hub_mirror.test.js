@@ -66,6 +66,9 @@ function checkMirror() {
     assert.deepStrictEqual(client.made.map(l => [l.target, l.x, l.y, l.w, l.h, l.vw, l.vh, l.fps, l.contend]),
         [['map', 118, 0, 852, 480, 640, 360, 15, true], ['hud', 0, 14, 800, 450, 640, 360, 10, true]],
         'the last frame is sent as soon as the service is ready');
+    // handover: above a map app's video and Cluster Lyrics' exclusive overlay, hiding them only while drawn
+    assert.ok(client.made.every(l => l.klass === 'overlay' && l.exclusive === true && l.z === 900),
+        'an exclusive overlay: the map app and the lyrics are suspended under it, not covering it');
     assert.strictEqual(client.frames.length, 2);
     assert.ok(client.frames.every(f => f.bytes === 640 * 360 * 3 / 2));
 
