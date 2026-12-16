@@ -3,6 +3,14 @@
 An independent BMW iDrive 7 / MGU video app in `NamelsMissing/mgu-apps`.
 UI language: English. It never writes to vehicle control units.
 
+## Playback settings
+
+**Settings > Central display playback while driving** is off by default. When
+enabled, the central display can continue playback with a fresh vehicle-speed
+signal while the car is moving. The instrument cluster and head-up display
+still require the car to be stationary. If the speed signal goes stale,
+playback stops on all displays.
+
 ## What changed in 0.4.1
 
 - **Clean handover on the cluster and HUD** with a map app on the cluster (e.g. Waze on Cluster)
