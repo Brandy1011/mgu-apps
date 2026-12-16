@@ -4,7 +4,7 @@
  * BMW ID7 GameStation: wiring. Drawing lives in ui.js, the running game in session.js,
  * files in library.js, the phone pads in controller_server.js (firewall: native/game-net).
  * Emulation runs locally in JavaScript or the native helper; phones are input devices only.
- * Emulation is strictly inhibited without a recent, valid speed of <= 0.5 km/h.
+ * Emulation requires a recent, valid speed. By default it runs only while parked.
  */
 const mgu = require('./kit/mgu');
 const G = require('./kit/gauges');
@@ -93,19 +93,24 @@ mgu.run({
         const lastGame = library.last();
         if (lastGame) platform = Math.max(0, PLATFORMS.findIndex(p => p.id === lastGame.kind));
 
-        const mode = () => MODE_ORDER.indexOf(ctx.settings.get('controllerMode')) >= 0 ? ctx.settings.get('controllerMode') : 'phones';
+        const configuredMode = () => MODE_ORDER.indexOf(ctx.settings.get('controllerMode')) >= 0 ? ctx.settings.get('controllerMode') : 'phones';
+        const mode = () => {
+            const selected = configuredMode();
+            if (!passengerPlay()) return selected;
+            return selected === 'idrive' ? 'phone' : selected === 'hybrid' ? 'phones' : selected;
+        };
         const useIDrive = () => mode() === 'idrive' || mode() === 'hybrid';
         function say(text, level) {
             level = level || 'info';
             notice = text ? {text: String(text), level, until: Date.now() + NOTICE_MS[level]} : null;
         }
 
-        /* ---------------- safety: fresh speed <= 0.5 km/h, fail closed ---------------- */
+        /* ---------------- vehicle speed and gameplay permission ---------------- */
         let speed = null, speedAt = 0, checkSafety = () => {};
         ctx.signals.watch('de.bmw.infotainment.vehicle.Vehicle2', '1', {
             statusCarSpeed2: v => {
                 const raw = v && v.speedVehicleCentreOfGravity;
-                if (typeof raw === 'number' && isFinite(raw) && raw >= 0 && raw !== 65535) {
+                if (Number.isInteger(raw) && raw >= 0 && raw < 65535) {
                     speed = raw * 0.015625;
                     speedAt = Date.now();
                 } else speed = null;
@@ -120,6 +125,8 @@ mgu.run({
         };
         const parked = () => fresh() && speed <= SPEED_MAX_KMH;
         const lock = () => !fresh() ? 'nosignal' : speed > SPEED_MAX_KMH ? 'moving' : 'parked';
+        const passengerPlay = () => lock() === 'moving' && ctx.settings.get('passengerPlayWhileMoving') === true;
+        const gameAllowed = () => parked() || passengerPlay();
         const lockHint = () => lock() === 'nosignal' ? 'Waiting for a valid vehicle-speed signal. Games stay paused.' :
             lock() === 'moving' ? 'The car is moving. Games are paused until it stands still.' : '';
 
@@ -135,6 +142,7 @@ mgu.run({
             if (key === 'audioEnabled' || key === 'audioVolume' || key === 'audioOutput' || key === null) {
                 stopTone(); configureAudio();
             }
+            if (key === 'passengerPlayWhileMoving') checkSafety();
             if (key === 'gameDisplayMode' || key === null) setDisplayMode(configuredDisplay());
             if (key === 'audioDiagnostics' && ctx.settings.get(key) === true) {
                 if (ctx.display && ctx.display.sheet && ctx.display.closeSheet) ctx.display.closeSheet();
@@ -176,7 +184,7 @@ mgu.run({
             if (client.imageStats.error) return {title: 'FRAME UPLOAD FAILED', detail: client.imageStats.error};
             return null;
         };
-        const mayRun = () => !!session && page === PAGE.PLAY && parked() && inFront() && !videoIssue() && !gameMenu;
+        const mayRun = () => !!session && page === PAGE.PLAY && gameAllowed() && inFront() && !videoIssue() && !gameMenu;
         function releaseImage(id) {
             if (gpu()) gpu().dropImage(id);
             imageById.delete(id);
@@ -322,6 +330,7 @@ mgu.run({
             audio.stop();
             clearTimeout(emulationTimer);
             emulationTimer = null;
+            touch.down = false;
             if (session && session.game.releaseInput) session.game.releaseInput();
             server.releasePads();
             syncIDriveCapture();
@@ -392,7 +401,7 @@ mgu.run({
         }
         function start(kind, name, preferJs) {
             if (!inFront()) return;
-            if (!parked()) { say(lockHint(), 'warn'); return; }
+            if (!gameAllowed()) { say(lockHint(), 'warn'); return; }
             if (session && session.kind === kind && session.name === name) { open(PAGE.PLAY); return; }
             quit();
             let game = null, next = null;
@@ -487,13 +496,13 @@ mgu.run({
         function togglePause() {
             if (!session) return;
             if (!inFront()) return;
-            if (session.paused && parked() && session.game.asynchronous && session.game.stopped) {
+            if (session.paused && gameAllowed() && session.game.asynchronous && session.game.stopped) {
                 const {kind, name, frames} = session;
                 quit();
                 start(kind, name, kind === 'nes' && !frames);
                 return;
             }
-            if (!parked()) { say(lockHint(), 'warn'); return; }
+            if (!gameAllowed()) { say(lockHint(), 'warn'); return; }
             if (videoIssue()) {
                 if (gpu() && gpu().imageStats.error) gpu().dropImage(IMAGE);
                 return;
@@ -617,7 +626,7 @@ mgu.run({
                 else openAudioDiagnostics();
             },
             tone: toggleTone,
-            gpuTest: () => gpuTest ? stopGpuTest() : startGpuTest(0, false),
+            gpuTest: () => gpuTest ? stopGpuTest() : parked() && startGpuTest(0, false),
             gpuMotion: () => { if (gpuTest) startGpuTest(gpuTest.index, !gpuTest.moving); },
             gpuSize: () => { if (gpuTest) startGpuTest((gpuTest.index + 1) % SIZES.length, gpuTest.moving); },
             metricsScroll: d => { metricsPage = Math.max(0, Math.min(audioPage ? 1 : 2, metricsPage + d)); },
@@ -629,7 +638,7 @@ mgu.run({
             refresh: refreshCounts,
             quit: () => { quit(); open(PAGE.GAMES); },
             nextMode: () => {
-                const next = MODE_ORDER[(MODE_ORDER.indexOf(mode()) + 1) % MODE_ORDER.length];
+                const next = MODE_ORDER[(MODE_ORDER.indexOf(configuredMode()) + 1) % MODE_ORDER.length];
                 ctx.settings.set('controllerMode', next);
             },
         };
@@ -641,7 +650,7 @@ mgu.run({
         }
         function phoneState() {
             return {title: session ? session.title : '', kind: session ? session.kind : '',
-                paused: !!(session && (session.paused || !mayRun())), moving: !parked(),
+                paused: !!(session && (session.paused || !mayRun())), moving: lock() === 'moving', blocked: !gameAllowed(),
                 lock: lock(), gameMenu: page === PAGE.PLAY && displayMode !== 'standard', controllerMode: mode(), players: session ? byId[session.kind].players : 2,
                 sound: audioOn() && ctx.settings.get('audioOutput') === 'phone'};
         }
@@ -655,7 +664,7 @@ mgu.run({
             command: (player, msg) => {
                 if (!session || !isPhonePlayer(player)) return;
                 if (msg.type === 'gameMenu') return toggleGameMenu();
-                if (msg.type === 'resume' && gameMenu && parked() && inFront()) return togglePause();
+                if (msg.type === 'resume' && gameMenu && gameAllowed() && inFront()) return togglePause();
                 if (!mayRun()) return;
                 if (msg.type === 'pause' && !session.paused) togglePause();
                 else if (msg.type === 'resume' && session.paused) togglePause();
@@ -688,14 +697,24 @@ mgu.run({
         });
         // Touch on the game picture is the DS stylus (pointer coordinates over the whole picture).
         if (typeof ctx.onTouch === 'function') ctx.onTouch((phase, x, y) => {
-            if (!session || !byId[session.kind].touch || !pictureRect) { touch.down = false; return; }
+            if (!mayRun() || session.paused || !byId[session.kind].touch || !pictureRect) { touch.down = false; return; }
             if (phase === 3 || !onPicture(x, y)) { touch.down = false; return; }
             touch = {x: (x - pictureRect.x) / pictureRect.w, y: (y - pictureRect.y) / pictureRect.h, down: true};
         });
         // The Games tab always opens the console overview.
         if (typeof ctx.onTab === 'function') ctx.onTab(i => { if (i === PAGE.GAMES) { browsing = false; deleting = false; } open(i); });
+        let usingPassengerMode = false;
         checkSafety = () => {
             if (!parked() || !inFront()) { stopTone(); stopGpuTest(); }
+            if (!parked()) mirror.setActive(false, 'vehicle not parked');
+            const passengerMode = passengerPlay();
+            if (passengerMode !== usingPassengerMode) {
+                usingPassengerMode = passengerMode;
+                if (session && session.game.releaseInput) session.game.releaseInput();
+                touch.down = false;
+                server.releasePads();
+                server.broadcast(phoneState());
+            }
             if (running && !mayRun()) {
                 if (page === PAGE.PLAY && displayMode !== 'standard' && !inFront()) {
                     gameMenu = true;
@@ -780,8 +799,8 @@ mgu.run({
                     value: listening ? (server.address || 'No BMW Wi-Fi address') + ':' + server.port : server.error || 'Starting'},
                 {name: 'iDrive', state: !useIDrive() ? 'off' : idrive.live() ? 'ok' : 'wait',
                     value: !useIDrive() ? 'Not used in this setup' : idrive.live() ? 'Knob events received' : 'No knob events yet'},
-                {name: 'Vehicle', state: parked() ? 'ok' : lock() === 'moving' ? 'bad' : 'wait',
-                    value: parked() ? 'Parked, games allowed' : lockHint()},
+                {name: 'Vehicle', state: gameAllowed() ? 'ok' : lock() === 'moving' ? 'bad' : 'wait',
+                    value: passengerPlay() ? 'Passenger play, phone controllers' : parked() ? 'Parked, games allowed' : lockHint()},
                 {name: 'Game sound', state: !audioOn() ? 'off' : ctx.settings.get('audioOutput') !== 'phone' ? 'ok' : server.soundListening() ? 'ok' : 'wait',
                     value: !audioOn() ? 'Off in Settings' : ctx.settings.get('audioOutput') === 'legacy' ? 'Previously configured PCM' :
                         ctx.settings.get('audioOutput') !== 'phone' ? 'Car speakers' : server.soundListening() ? 'Playing on a phone' : 'Tap Sound on a phone'},
@@ -792,7 +811,7 @@ mgu.run({
         /** Cluster / HUD mirror: on while a game runs (parked, not paused); a small picture every 66 ms. */
         function serviceMirror(now) {
             mirror.configure(ctx.settings.get('mirror'));
-            mirror.setActive(mayRun() && !session.paused, 'game paused or closed');
+            mirror.setActive(parked() && mayRun() && !session.paused, 'game paused or closed');
             if (mirror.active && now >= mirrorDue) {
                 mirrorDue = now + MIRROR_EVERY_MS;
                 let pic = null;
@@ -873,7 +892,7 @@ mgu.run({
             if (armed && Date.now() - armed.at > 5000) armed = null;
             if (Date.now() - countsAt > 10000) refreshCounts();
             const last = library.last();
-            const m = {page, allowed: parked(), lock: lock(), lockHint: lockHint(), notice,
+            const m = {page, allowed: gameAllowed(), parked: parked(), lock: lock(), lockHint: lockHint(), notice,
                 platform, deleting, armed: armed && armed.key,
                 running: session ? {kind: session.kind, name: session.name} : null,
                 last: last && !(session && session.kind === last.kind && session.name === last.name) ? last : null,
@@ -951,7 +970,7 @@ mgu.run({
                 }
             }
             serviceMirror(now);
-            if (gpuTest && page === PAGE.DIAG && inFront() && (!gpuTest.due || (gpuTest.moving && now >= gpuTest.due))) {
+            if (gpuTest && page === PAGE.DIAG && parked() && inFront() && (!gpuTest.due || (gpuTest.moving && now >= gpuTest.due))) {
                 testImage(gpuTest.pixels, gpuTest.w, gpuTest.h, gpuTest.phase);
                 setImage(TEST_IMAGE, gpuTest.w, gpuTest.h, gpuTest.pixels, true);
                 gpuTest.registered = true;

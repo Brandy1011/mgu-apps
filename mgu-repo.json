@@ -97,7 +97,7 @@
       "id": "mgu_gamestation",
       "kind": "app",
       "title": "MGU GameStation",
-      "version": "0.15.0",
+      "version": "0.16.0",
       "path": "apps/mgu_gamestation",
       "icon": "icon.png",
       "mguHmi": [

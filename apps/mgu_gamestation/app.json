@@ -1,8 +1,8 @@
 {
   "id": "mgu_gamestation",
   "title": "MGU GameStation",
-  "description": "Offline retro games with GPU fullscreen, game audio, iDrive or phone controls and local saves. Parked only.",
-  "version": "0.15.0",
+  "description": "Offline retro games with GPU fullscreen, game audio, iDrive or phone controls and local saves. Parked by default, with optional passenger play.",
+  "version": "0.16.0",
   "vendor": "G21 Offline Lab",
   "loggingId": "OAG1",
   "iconGlyph": "GAME",
@@ -64,6 +64,12 @@
     }
   ],
   "settings": [
+    {
+      "key": "passengerPlayWhileMoving",
+      "label": "Passenger play while moving (phone)",
+      "type": "bool",
+      "default": false
+    },
     {
       "key": "controllerMode",
       "label": "Controller setup",
