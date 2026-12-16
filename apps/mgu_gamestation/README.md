@@ -1,6 +1,13 @@
-# MGU GameStation 0.14.0
+# MGU GameStation 0.15.0
 
 GameStation runs retro games offline on BMW iDrive 7 with the MGU Node.js 8 OAP runtime. The BMW screen renders the games. The app-menu icon uses 98 × 81 visible artwork centred in its 140 × 140 transparent canvas. Phones provide controls and ROM management over the car's local Wi-Fi. Bring your own legally obtained ROMs.
+
+## New in 0.15.0: console pictures and your own order
+
+- Each card on the **Games** overview now shows the console itself: a cut-out photo on the card's colour, no background. The pictures are bundled (no download), sent to the renderer once like box art, and drawn by the renderer; CHIP-8, which has no hardware, keeps its plain card. Box art of the last games is now drawn small next to the count.
+- **Arrange** (footer of the overview) puts the cards in any order: tap a console, then move it with **Earlier** / **Later** (also with the iDrive knob); the number on each card is its place. **Next** / **Previous** turn the page while arranging, **Reset** goes back to the default order (consoles with games first), **Done** leaves. The order is kept in the app's data folder (`console-order.json`) and survives updates; consoles added later go to the end.
+- Playing stays parked-only, as before.
+- Photos: Evan-Amos, released into the public domain, via Wikimedia Commons (see `NOTICE` and the credits in `console_art.js`).
 
 ## New in 0.14.0: game sound on the car speakers
 

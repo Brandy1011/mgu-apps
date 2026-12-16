@@ -394,6 +394,28 @@ function testUi() {
     cv.targets.forEach(t => assert.ok(t.x >= 0 && t.y >= 0 && t.x + t.w <= W && t.y + t.h <= H, t.key + ' on the page'));
     cv = render('games_home_new', base({home: true, homePage: 1, consoles, resume: null}));
     assert.deepStrictEqual(keys(cv), ['EMPTY_PADS', ...consoles.slice(10).map(c => 'PLATFORM_' + c.index), 'HOME_PREV']);
+    // Arrange: an Arrange button, then a mode with Earlier / Later / Reset / Done; console pictures drawn with op 18.
+    ['arrange', 'arrangeMove', 'arrangeReset'].forEach(n => { a[n] = arg => calls.push([n, arg]); });
+    const art = {id: 160, w: 233, h: 120};
+    const withArt = consoles.map((c, i) => Object.assign({}, c, i === 0 ? {art} : {}));
+    cv = render('games_home_art', base({home: true, homePage: 0, consoles: withArt, resume: null}));
+    assert.deepStrictEqual(keys(cv).slice(-2), ['HOME_NEXT', 'ARRANGE']);
+    let op = -1;
+    for (let i = 0; i + 6 < cv.n; i++) if (cv.u[i] === 18 && cv.u[i + 6] === 160) { op = i; break; }
+    assert.ok(op >= 0, 'console picture on its card');
+    assert.ok(Math.abs(cv.f[op + 3] / cv.f[op + 4] - 233 / 120) < 0.01, 'console picture keeps its aspect');
+    press(cv, 'ARRANGE');
+    assert.deepStrictEqual(calls.splice(0), [['arrange', undefined]]);
+    cv = render('games_home_arrange', base({home: true, homePage: 0, consoles: withArt, resume: null, arranging: true,
+        arrangeSel: withArt[2].id, customOrder: true}));
+    assert.deepStrictEqual(keys(cv).filter(k => !/^PLATFORM_/.test(k)),
+        ['EMPTY_PADS', 'ARRANGE_EARLIER', 'ARRANGE_LATER', 'HOME_NEXT', 'ARRANGE_RESET', 'ARRANGE_DONE']);
+    press(cv, 'ARRANGE_EARLIER'); press(cv, 'ARRANGE_LATER'); press(cv, 'ARRANGE_RESET'); press(cv, 'ARRANGE_DONE');
+    assert.deepStrictEqual(calls.splice(0), [['arrangeMove', -1], ['arrangeMove', 1], ['arrangeReset', undefined], ['arrange', undefined]]);
+    cv = render('games_home_arrange_none', base({home: true, homePage: 0, consoles: withArt, resume: null, arranging: true,
+        arrangeSel: null, customOrder: false}));
+    assert.deepStrictEqual(keys(cv).filter(k => /^ARRANGE/.test(k)), ['ARRANGE_DONE'], 'nothing to move yet');
+    ['arrange', 'arrangeMove', 'arrangeReset'].forEach(n => { delete a[n]; });
     // One console: back to the consoles, the games, then the footer (the knob walks them in this order).
     cv = render('games', base({list: list(9, 0), last: {kind: 'nes', name: 'g3.nes', title: 'Game 4'}}));
     assert.deepStrictEqual(keys(cv), ['HOME', 'GAME_0', 'GAME_1', 'GAME_2', 'GAME_3', 'GAME_4', 'GAME_5', 'NEXT', 'CONTINUE', 'DELETE_MODE']);
@@ -540,6 +562,19 @@ async function testApp() {
         assert.deepStrictEqual(manifest.screens[0].buttons.map(b => b[0]).filter(id => id !== 'BTN_SETTINGS').sort(), Object.keys(clicks).sort(),
             'every bar button in app.json has a handler');
         assert.ok(keys().indexOf('PLATFORM_0') >= 0 && keys().indexOf('GAME_0') < 0, 'opens on the console overview');
+        // Arrange: pick a console, move it earlier; the order is saved and shown, Reset removes it.
+        const cards = () => keys().filter(k => /^PLATFORM_/.test(k));
+        const first = cards().slice(0, 3), orderFile = path.join(dir, 'console-order.json');
+        press('ARRANGE'); press(first[2]); press('ARRANGE_EARLIER');
+        assert.deepStrictEqual(cards().slice(0, 3), [first[0], first[2], first[1]], 'console moved one place earlier');
+        const saved = JSON.parse(fs.readFileSync(orderFile, 'utf8'));
+        assert.strictEqual(saved[1], PLATFORMS[+first[2].slice(9)].id, 'order saved');
+        assert.ok(keys().indexOf('ARRANGE_RESET') >= 0);
+        press('ARRANGE_RESET');
+        assert.ok(!fs.existsSync(orderFile), 'reset removes the saved order');
+        assert.deepStrictEqual(cards().slice(0, 3), first, 'default order back');
+        press('ARRANGE_DONE');
+        assert.ok(keys().indexOf('ARRANGE') >= 0 && keys().indexOf('ARRANGE_DONE') < 0, 'arranging left');
         press('PLATFORM_0');
         assert.ok(keys().indexOf('GAME_0') >= 0 && keys().indexOf('HOME') >= 0, 'NES games');
         // no speed signal: nothing starts
@@ -766,7 +801,13 @@ async function testApp() {
                 fs.writeFileSync(path.join(dir, 'covers', 'nds', 'GS_Test.nds.png'), png(180, 160));
                 hooks.tab(PAGE.GAMES);
                 tick(); tick();
-                const pngs = writes.filter(b => b.readUInt32LE(0) === 0x4d520007);
+                const isPng = b => b.readUInt32LE(0) === 0x4d520007, isCover = b => isPng(b) && b.readUInt32LE(8) < 160;
+                const consoles = writes.filter(b => isPng(b) && b.readUInt32LE(8) >= 160);
+                const arts = Object.keys(require(path.join(APP, 'console_art')).art);
+                assert.ok(arts.length > 0, 'console pictures bundled');
+                assert.deepStrictEqual(consoles.map(b => b.readUInt32LE(8)).sort((x, y) => x - y),
+                    arts.map(k => 160 + PLATFORMS.findIndex(p => p.id === k)).sort((x, y) => x - y), 'each console picture sent once');
+                const pngs = writes.filter(isCover);
                 assert.strictEqual(pngs.length, 1, 'cover sent once');
                 assert.strictEqual(pngs[0].readUInt32LE(8), 120);
                 assert.ok(pngs[0].slice(16, 24).equals(png(1, 1).slice(0, 8)), 'PNG payload');
@@ -776,7 +817,7 @@ async function testApp() {
                 assert.ok(Math.abs(frame.f[cover + 3] / frame.f[cover + 4] - 180 / 160) < 0.01, 'cover keeps its aspect');
                 ctx.display.gpu.info = {video: true, pixmaps: true, png: true};     // a renderer reconnect
                 tick();
-                assert.strictEqual(writes.filter(b => b.readUInt32LE(0) === 0x4d520007).length, 2, 'cover sent again after a reconnect');
+                assert.strictEqual(writes.filter(isCover).length, 2, 'cover sent again after a reconnect');
                 delete ctx.display.gpu; delete ctx.display.active;
             }
         }

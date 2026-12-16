@@ -22,6 +22,8 @@ const {AudioOutput} = require('./audio');
 const {AudioRoute} = require('./audio_route');
 const {IDrivePad, padsForMode} = require('./idrive_pad');
 const {makeUi, PAGE, PAGE_SIZE, PLATFORMS, IMAGE, W, H} = require('./ui');
+const consoleOrder = require('./console_order');
+const consoleArt = require('./console_art');
 
 const NOTICE_MS = {info: 5000, warn: 8000, error: 10000};
 const MODE_ORDER = ['phones', 'phone', 'idrive', 'hybrid'];
@@ -32,6 +34,8 @@ const VIDEO_ID = 75, VIDEO_REREGISTER_MS = 2000;
 const MSG_VIDEO = 13, MSG_DROP_VIDEO = 14;
 // Box art (0.10.0): PNG files the renderer decodes itself (X_PNG), in 40 picture ids reused oldest first.
 const X_PNG = 0x4d520007, COVER_FIRST = 120, COVER_SLOTS = 40, COVER_MAX = 256, COVER_UPLOADS_PER_TICK = 2;
+// Console pictures on the overview (0.15.0): one fixed picture id per console, after the covers.
+const CONSOLE_FIRST = COVER_FIRST + COVER_SLOTS, CONSOLE_MAX = 320;
 const {Covers} = require('./covers');
 const {ScreenMirror} = require('./screen_mirror');
 const mirrorFrames = require('./mirror_frames');
@@ -76,6 +80,8 @@ mgu.run({
 
         let page = PAGE.GAMES, platform = 0, deleting = false, armed = null, notice = null;
         let browsing = false, homePage = 0;     // Games: console overview, or one console's games
+        let order = consoleOrder.load(ctx.dataDir, PLATFORMS.map(p => p.id)), arranging = false, arrangeSel = null;
+        const consolePics = new Map();
         const listPage = {};
         let session = null, running = false, grabbed = false, lastInputgateAt = 0;
         let counts = library.counts(), countsAt = Date.now();
@@ -226,6 +232,26 @@ mgu.run({
             pic = {id, w: Math.max(1, Math.round(info.w * scale)), h: Math.max(1, Math.round(info.h * scale)),
                 info: client.info, mtime: info.mtime, used: now};
             coverPics.set(key, pic);
+            return pic;
+        }
+        /** {id, w, h} of a console's picture (console_art.js) shown by the renderer, or null. */
+        function consolePicture(kind) {
+            const art = consoleArt.art[kind], client = gpu(), index = PLATFORMS.findIndex(p => p.id === kind);
+            if (!art || index < 0 || !client || !client.ready || !client.native || !client.info || !client.info.png ||
+                typeof client._write !== 'function' || !gpuActive()) return null;
+            const known = consolePics.get(kind);
+            if (known && known.info === client.info) return known;
+            if (coverUploads >= COVER_UPLOADS_PER_TICK) return null;
+            const png = Buffer.from(art.png, 'base64'), id = CONSOLE_FIRST + index;
+            const pad = (4 - (png.length & 3)) & 3, b = Buffer.alloc(16 + png.length + pad);
+            b.writeUInt32LE(X_PNG, 0); b.writeUInt32LE(8 + png.length + pad, 4);
+            b.writeUInt32LE(id, 8); b.writeUInt32LE(CONSOLE_MAX, 12);
+            png.copy(b, 16);
+            if (!client._write(b)) return null;
+            coverUploads++;
+            const scale = Math.min(1, CONSOLE_MAX / Math.max(art.w, art.h));
+            const pic = {id, w: Math.max(1, Math.round(art.w * scale)), h: Math.max(1, Math.round(art.h * scale)), info: client.info};
+            consolePics.set(kind, pic);
             return pic;
         }
         /** Ask for box art of the games on screen (car online; the phone can also send them). */
@@ -487,13 +513,19 @@ mgu.run({
             if (next !== PAGE.DIAG) { stopTone(); stopGpuTest(); }
             if (leaving) session.save();
             if (next !== page) notice = null;
-            if (next !== PAGE.GAMES) { deleting = false; armed = null; }
+            if (next !== PAGE.GAMES) { deleting = false; armed = null; arranging = false; arrangeSel = null; }
             page = next;
             if (next !== PAGE.PLAY) gameMenu = false;
             if (next !== PAGE.DIAG) { audioPage = false; metricsPage = 0; }
             if (ctx.ui.text) ctx.ui.text('BTN_ACTION', next === PAGE.PLAY && displayMode !== 'standard' ? 'Game menu' : 'Play / Back');
             if (leaving) { running = false; session.hold(); releasePlay(); }
             if (next === PAGE.GAMES) refreshCounts();
+        }
+        /** The console cards in the order shown: the arranged one, or consoles with games first. */
+        function shownConsoles(platforms) {
+            const list = (platforms || PLATFORMS.map(p => Object.assign({count: counts[p.id] || 0}, p)))
+                .map((p, index) => ({index: PLATFORMS.findIndex(q => q.id === p.id), id: p.id, short: p.short, count: p.count}));
+            return consoleOrder.sort(list, order);
         }
         function refreshCounts() { counts = library.counts(); countsAt = Date.now(); }
         function entries() {
@@ -541,8 +573,24 @@ mgu.run({
         const actions = {
             open,
             pictureRect: r => { pictureRect = r; },
-            platform: i => { platform = i; deleting = false; armed = null; open(PAGE.GAMES); browsing = true; },
+            platform: i => {
+                if (arranging) { arrangeSel = PLATFORMS[i] ? PLATFORMS[i].id : null; return; }
+                platform = i; deleting = false; armed = null; open(PAGE.GAMES); browsing = true;
+            },
             home: () => { deleting = false; armed = null; browsing = false; },
+            // Arrange: pick a card, move it earlier / later; the order is kept in the data folder.
+            arrange: () => { arranging = !arranging; arrangeSel = null; },
+            arrangeMove: d => {
+                if (!arrangeSel) return;
+                const shown = shownConsoles().map(c => c.id);
+                order = consoleOrder.move(shown, arrangeSel, d);
+                try { consoleOrder.save(ctx.dataDir, order); } catch (e) { log.warn('[GameStation] console order: ' + e.message); }
+                homePage = Math.floor(order.indexOf(arrangeSel) / 10);
+            },
+            arrangeReset: () => {
+                order = null; arrangeSel = null;
+                try { consoleOrder.save(ctx.dataDir, null); } catch (e) { log.warn('[GameStation] console order: ' + e.message); }
+            },
             homeTurn: d => { homePage = Math.max(0, homePage + d); },
             turn: d => { listPage[platform] = (listPage[platform] || 0) + d; },
             play: item => start(item.kind, item.name),
@@ -849,15 +897,15 @@ mgu.run({
                 m.homePage = homePage;
                 const asked = [];
                 const playingKind = session ? session.kind : null;
-                m.consoles = m.platforms.map((p, index) => ({index, id: p.id, short: p.short, count: p.count,
-                    playing: playingKind === p.id}))
-                    .sort((x, y) => (y.count ? 1 : 0) - (x.count ? 1 : 0) || x.index - y.index);
+                m.consoles = shownConsoles(m.platforms).map(c => Object.assign(c, {playing: playingKind === c.id}));
+                m.arranging = arranging; m.arrangeSel = arrangeSel; m.customOrder = !!order;
                 const pages = Math.max(1, Math.ceil(m.consoles.length / 10));
                 homePage = m.homePage = Math.min(pages - 1, homePage);
                 m.consoles.slice(homePage * 10, homePage * 10 + 10).forEach(c => {
                     const games = c.count ? library.list(c.id).slice(0, 3) : [];
                     games.forEach(g => asked.push(g));
                     c.covers = games.map(g => coverFor(g.kind, g.name));
+                    c.art = consolePicture(c.id);
                 });
                 const back = session ? {kind: session.kind, name: session.name, title: session.title, running: true,
                     state: session.paused ? 'PAUSED' : 'RUNNING'} : last ? Object.assign({}, last, {state: 'LAST PLAYED'}) : null;
