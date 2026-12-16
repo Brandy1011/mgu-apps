@@ -53,7 +53,7 @@ async function run() {
     let frame = null, tick = null, visible = true, focus = true, speed = null, writes = 0;
     const ctx = {
         log:{info() {}, warn() {}, error() {}}, dataDir:dir, spec:{version:'0.2.0'},
-        settings:{get:key => settings[key]},
+        settings:{get:key => settings[key], set:(key, value) => { settings[key] = value; }},
         theme:() => THEMES.ice,
         signals:{watch:(iface, instance, handlers) => { speed = handlers.statusCarSpeed2; return Promise.resolve({}); }},
         display:{gpu:{ready:true, native:true, info:{video:true}, _write:() => { writes++; return true; }}, active:name => name === 'MAIN' && visible},
@@ -144,9 +144,17 @@ async function run() {
         // the bar's Next page walks Library -> YouTube -> Player -> Connection -> Library
         clicks.BTN_PAGE(); assert.deepStrictEqual(keys(), ['ITEM_0']);
         clicks.BTN_PAGE(); assert.ok(keys().includes('TO_LIST'));
-        clicks.BTN_PAGE(); assert.deepStrictEqual(keys(), ['RECHECK', 'LOGS']);
+        const buttons = () => keys().filter(k => k.indexOf('ROW_') !== 0);
+        clicks.BTN_PAGE(); assert.deepStrictEqual(buttons(), ['RECHECK', 'LOGS']);
+        // a status row that is not ready answers a tap (issue #24: the Fix chip did nothing)
+        assert.ok(keys().includes('ROW_AUDIO'), 'Audio (off) offers to turn the car speakers on');
+        assert.ok(!keys().includes('ROW_VEHICLE'), 'a ready row is no button');
+        press('ROW_AUDIO');
+        assert.strictEqual(settings.audio, 'car', 'Audio row switches to the car speakers');
+        assert.ok(keys().includes('ROW_AUDIO'), 'without the audio service the row stays a Fix button (Check again)');
+        settings.audio = 'off';
         press('LOGS'); assert.deepStrictEqual(keys(), ['LOGS_BACK']);
-        clicks.BTN_BACK(); assert.deepStrictEqual(keys(), ['RECHECK', 'LOGS']);
+        clicks.BTN_BACK(); assert.deepStrictEqual(buttons(), ['RECHECK', 'LOGS']);
         press('RECHECK');
         clicks.BTN_AUDIO_EQ();                                  // no DSP service here: a notice, no crash
         await sleep(50);

@@ -1,7 +1,29 @@
-# MGU Video Hub 0.3.3 (experimental)
+# MGU Video Hub 0.4.0 (experimental)
 
 An independent BMW iDrive 7 / MGU video app in `NamelsMissing/mgu-apps`.
 UI language: English. It never writes to vehicle control units.
+
+## What changed in 0.4.0
+
+Fixes for [issue #24](https://github.com/NamelsMissing/mgu-apps/issues/24) (G31, iDrive 7):
+
+- **Buttons on the page respond again:** where the kit does not run the whole screen (another
+  CID size than 1920 x 720, such as the 8.8" display, or *Screen layout: Standard*), the
+  renderer still sent the page's touches to the app, but the kit only handled the header's
+  tabs and dropped every other tap. Library entries, -15 s / +15 s, Stop, Back to list,
+  Check again, Logs and the Fix chips did nothing; only the tabs and the HMI's own bar
+  buttons worked. The kit now runs a tapped page button there too (`kit/runtime/display.js`;
+  every kit app benefits once rebuilt).
+- **Sound on the car speakers:** new *Audio output: Car speakers (recommended)*. Like
+  GameStation 0.14.0, Video Hub borrows the CarLifeMedia source (unused outside China): it is
+  marked available while a video plays, connected to the front speakers, and the PCM goes
+  through the Store tool `mgu-gamestation-audio` 0.3.0 (now required by Video Hub, installed with
+  it). The connection is released when playback stops. *ALSA* needs an `aplay` that no stock
+  MGU has; with ALSA chosen and no `aplay`, Video Hub now plays on the car speakers instead.
+- **Connection: the chips do something.** A row that is not ready (*Fix* / *Wait*) answers a
+  tap: Audio switches to the car speakers (or tries the car route again), the others check
+  again. *Audio: Off* offers *Turn on*.
+- Not yet run on a car: the CarLifeMedia route for video sound (tested on GameStation).
 
 ## What changed in 0.3.3
 

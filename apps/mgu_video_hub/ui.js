@@ -299,8 +299,11 @@ function makeUi(G, colors) {
             cv.roundRect(x, ry + 8, 4, ch - 16, 2, c);
             const base = ry + ch / 2 + size * 0.36;
             label(cv, r.name, x + 20, base, size - 1, t.dim, 200);
-            const cw = chip(cv, STATE_WORD[r.state] || r.state, x + w - 10, ry + (ch - 24) / 2, c, {right:true, size:13, h:24});
+            // a row with something to do: a solid chip (with an arrow), and the whole row answers a tap
+            const word = (r.run && r.state === 'off' ? 'Turn on' : STATE_WORD[r.state] || r.state) + (r.run ? '  >' : '');
+            const cw = chip(cv, word, x + w - 10, ry + (ch - 24) / 2, c, {right:true, size:13, h:24, solid:!!r.run});
             label(cv, r.value, x + 230, base, size, r.state === 'off' ? t.dim : t.text, w - 230 - cw - 24);
+            if (r.run) cv.target(x, ry, w, ch, r.run, 'ROW_' + String(r.name).toUpperCase().replace(/[^A-Z0-9]+/g, '_'), 10);
         });
     }
     function qrPanel(cv, t, link, blocked, ready, caption, sub) {

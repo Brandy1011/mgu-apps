@@ -475,7 +475,7 @@ class Display {
         if (!g) return false;
         if (phase === 3) this.scrollTouch = null;
         if (g.cancelled || this.sheet || !s || s.id !== g.id) {
-            this.ownDown = null; this.tabDown = -1;
+            this.ownDown = null; this.tabDown = -1; this.tgtDown = null;
             return true;
         }
         const dx = Math.abs(x - g.x), dy = Math.abs(y - g.y);
@@ -483,7 +483,7 @@ class Display {
             g.drag = true; g.scroll = g.inside && dy >= dx;
         }
         if (!g.drag) return false;
-        this.ownDown = null; this.tabDown = -1;
+        this.ownDown = null; this.tabDown = -1; this.tgtDown = null;
         if (g.scroll && this.onScroll && y !== g.lastY) this._scrollBy(g.lastY - y);
         g.lastY = y;
         return true;
@@ -555,11 +555,18 @@ class Display {
         if (!at && this.onTap && this.own() && phase === 3 && this.downAt && Math.abs(x - this.downAt.x) < 30 && Math.abs(y - this.downAt.y) < 30) {
             Promise.resolve().then(() => this.onTap(x, y)).catch((e) => this.log.error('tap', e));
         }
-        if (phase === 1) this.tabDown = at ? at.i : -1;
+        // Standard layout, or a screen the kit does not run (another CID size such as 1280 x 480): the renderer
+        // still routes the page's touches here (_claimTabs). A tap on one of the page's targets (its buttons,
+        // list entries) runs it, as where the kit runs the screen; before, only the tabs answered there.
+        const tgt = !at && !this.sheet && this.active() && this.gpu.touch ? (this.pageTargets || []).find(hit) : null;
+        if (phase === 1) { this.tabDown = at ? at.i : -1; this.tgtDown = tgt ? tgt.key : null; }
         else if (phase === 3) {
-            const i = this.tabDown;
-            this.tabDown = -1;
+            const i = this.tabDown, k = this.tgtDown;
+            this.tabDown = -1; this.tgtDown = null;
             if (at && at.i === i && this.onTab) Promise.resolve().then(() => this.onTab(i)).catch((e) => this.log.error('tab', e));
+            else if (tgt && tgt.key === k) {
+                try { Promise.resolve(tgt.run()).catch((e) => this.log.error('target', e)); } catch (e) { this.log.error('target', e); }
+            }
         }
     }
 
@@ -575,7 +582,8 @@ class Display {
             this.gpu.claim([{ x: hx, y: 0, w: this.headEnd - hx, h: this.headH() }, { x: hx, y: this.headH(), w: W - hx, h: pl.h - this.headH() }].map(logical));
             return;
         }
-        if (!this.onTab || this.tabs.length < 2) { this.gpu.claim([]); return; }
+        const tapped = r ? (r.targets || []).length > 0 : (this.pageTargets || []).length > 0;
+        if ((!this.onTab || this.tabs.length < 2) && !tapped) { this.gpu.claim([]); return; }
         this.gpu.claim(r ? [{ x: 0, y: 0, w: r.w, h: r.h }]
             : [{ x: hx, y: 0, w: this.headEnd - hx, h: this.headH() }, { x: hx, y: this.headH(), w: W - hx, h: by - this.headH() }].map(logical));
     }

@@ -16,6 +16,8 @@ const { ParkedGuard } = require('./safety');
 const { LinkStore } = require('./links');
 const { openEq } = require('./audio_eq');
 const { ScreenMirror } = require('./screen_mirror');
+const { AudioRoute } = require('./car_route');
+const carSocket = require('./car_socket');
 const { makeUi, clock, megabytes, PAGE, PAGE_SIZE, W, H } = require('./ui');
 
 const NOTICE_MS = {info:6000, warn:8000, error:10000};
@@ -24,13 +26,37 @@ mgu.run({
     async start(ctx) {
         const log = ctx.log;
         const ui = makeUi(G, kitCanvas);
-        const diagnostics = new Diagnostics(ctx.dataDir, ctx.spec && ctx.spec.version || '0.3.3');
+        const diagnostics = new Diagnostics(ctx.dataDir, ctx.spec && ctx.spec.version || '0.4.0');
         const record = (level, event, detail) => diagnostics.add(level, event, detail);
         const guard = new ParkedGuard();
         const links = new LinkStore(ctx.dataDir);
         const uplink = new StoreUplink(ctx.dataDir, log);
         uplink.start();
         const mirror = new ScreenMirror({log, onEvent:record});
+        /* ---------------- car speakers: the BMW route, one job at a time ---------------- */
+        const route = new AudioRoute(ctx.signals);
+        let routeJob = Promise.resolve(), routeError = '';
+        function routeTask(work) {
+            const job = routeJob.then(work);
+            routeJob = job.catch(() => {});
+            return job;
+        }
+        function carSink() {
+            return routeTask(async () => {
+                if (!carSocket.serviceUp()) throw new Error('the audio service mgu-gamestation-audio is not running (update Video Hub in the MGU Store)');
+                if (route.owner) {
+                    try { if (await route.check(true)) return route.info.device; } catch (_) { /* reconnect below */ }
+                    await route.release();
+                }
+                const device = await route.acquire(() => video.playing || !!video.resolving, carSocket.probeService);
+                routeError = '';
+                return device;
+            }).catch(e => { routeError = e.message; throw e; });
+        }
+        function releaseCar() {
+            if (!route.owner && route.advertised === null) return;
+            routeTask(() => route.release()).catch(e => { routeError = e.message; record('WARN', 'audio.car_release_failed', e.message); });
+        }
         const video = new VideoBridge(log, {
             onFrame: (frame, w, h) => mirror.frame(frame, w, h),
             // The Store tools mgu-video-ffmpeg and mgu-video-ytdlp (both installed with Video Hub)
@@ -39,6 +65,7 @@ mgu.run({
             proxyProvider: () => uplink.ownLease() ? uplink.proxyUrl : null,
             mediaProxyProvider: () => uplink.ownLease() ? uplink.mediaProxyUrl : null,
             onEvent: record,
+            carSink,
             onMeta: meta => { try { links.describe(meta.id, meta); } catch (e) { record('WARN', 'youtube.meta_failed', e.message); }
                 if (current && current.id === meta.id && meta.title) current.name = meta.title; },
         });
@@ -116,7 +143,13 @@ mgu.run({
             const gpu = ctx.display && ctx.display.gpu;
             return !!(gpu && ctx.display.active('MAIN') && gpu.ready && gpu.native && gpu.info && gpu.info.video);
         }
-        function stop() { video.stop(); lastVideoBind = 0; mirror.setActive(false, 'playback stopped'); }
+        function stop() { video.stop(); lastVideoBind = 0; mirror.setActive(false, 'playback stopped'); releaseCar(); }
+        /** The sound output to use: ALSA without aplay (stock MGU) plays on the car speakers instead. */
+        function audioMode() {
+            const want = ctx.settings.get('audio');
+            if (want === 'alsa' && !video.aplay && carSocket.serviceUp()) return 'car';
+            return want === 'car' || want === 'alsa' ? want : 'off';
+        }
         /** Why nothing can be played right now ('' when it can). */
         function blocked() {
             if (!guard.allowed()) return {text:guard.hint(), event:'safety.playback_blocked', level:'WARN'};
@@ -129,13 +162,14 @@ mgu.run({
             if (why) { say(why.text, why.level === 'ERROR' ? 'error' : 'warn'); record(why.level, why.event, why.text); return false; }
             record('INFO', 'playback.request', 'source=' + source.type + (source.type === 'youtube' ? ' videoId=' + source.id : '') + ' seek=' + Math.round(seconds || 0));
             current = source;
-            video.start(source, seconds || 0, Number(ctx.settings.get('resolution')), ctx.settings.get('audio'));
+            video.start(source, seconds || 0, Number(ctx.settings.get('resolution')), audioMode());
             origin = source.type === 'youtube' ? PAGE.YOUTUBE : PAGE.LIBRARY;   // where Back leads
             page = PAGE.PLAYER; notice = null; lastVideoBind = 0;
             return true;
         }
         function play(item) {
             if (!item) { say('Choose a video in Library or YouTube.'); return; }
+            route.taken = false;
             begin(item.type === 'youtube' ? {type:'youtube', id:item.id, name:item.title, kind:'youtube'} :
                 {type:'local', id:item.id, path:item.path, name:item.title, kind:item.source === 'USB' ? 'USB' : 'Library'}, 0);
         }
@@ -143,7 +177,7 @@ mgu.run({
             if (!guard.allowed()) { stop(); say(guard.hint(), 'warn'); return; }
             if (video.resolving) return;
             if (video.playing) video.pause();
-            else if (current) begin(current, video.ended || video.error ? 0 : video.position);
+            else if (current) { route.taken = false; begin(current, video.ended || video.error ? 0 : video.position); }
             else say('Choose a video in Library or YouTube.');
         }
         function seek(delta) {
@@ -248,7 +282,7 @@ mgu.run({
                 !link ? 'The MGU has no Wi-Fi address yet. Connect the phone to the car\'s Wi-Fi.' :
                 network.error ? 'The network helper (mgu-video-net) does not answer. Reinstall Video Hub from the Store.' :
                 network.listening ? 'Opening the Wi-Fi firewall for the phone...' : 'Waiting for the network helper.';
-            const audio = ctx.settings.get('audio') === 'alsa';
+            const audio = audioRow();
             const up = uplink.ownLease();
             const rows = [
                 {name:'Phone import', state:ready ? 'ok' : phone.error || network.error ? 'bad' : 'wait',
@@ -260,13 +294,34 @@ mgu.run({
                 {name:'ffmpeg', state:video.ffmpeg ? 'ok' : 'bad', value:video.ffmpeg || 'Missing: update Video Hub in the MGU Store (installs mgu-video-ffmpeg)'},
                 {name:'yt-dlp', state:video.resolver ? 'ok' : 'wait', value:video.resolver || 'Missing: update Video Hub in the MGU Store (installs mgu-video-ytdlp)'},
                 {name:'Internet', state:up && uplink.proxyUrl && uplink.mediaProxyUrl ? 'ok' : 'wait', value:uplink.status()},
-                {name:'Audio', state:!audio ? 'off' : video.aplay ? 'ok' : 'bad',
-                    value:!audio ? 'Off (Settings > Audio output)' : video.aplay ? 'ALSA  ·  ' + video.aplay : 'aplay is missing: playback stays silent'},
+                audio,
             ];
+            // Every row that is not ready gets something to do behind its chip ('Fix' / 'Wait'): its own
+            // remedy where there is one, else a fresh check.
+            rows.forEach(r => { if (!r.run && (r.state === 'bad' || r.state === 'wait')) r.run = recheck; });
             const outputs = mirror.rows();
             if (outputs.some(r => r.on)) outputs.filter(r => r.on).forEach(r => rows.push({name:r.name, state:r.state, value:r.value}));
             else rows.push({name:'Cluster / HUD', state:'off', value:'Off (Settings > Also show video on)'});
             return {ready, link, blocked, rows};
+        }
+        function useCarSpeakers() {
+            ctx.settings.set('audio', 'car');
+            route.taken = false; routeError = '';
+            say(carSocket.serviceUp() ? 'Audio output: car speakers. Start a video to hear it.' :
+                'Audio output: car speakers. The audio service is missing: update Video Hub in the MGU Store.', carSocket.serviceUp() ? 'info' : 'warn');
+            record('INFO', 'audio.output_changed', 'car (from Connection)');
+        }
+        function audioRow() {
+            const want = ctx.settings.get('audio'), mode = audioMode(), service = carSocket.serviceUp();
+            const row = {name:'Audio'};
+            if (mode === 'off') return Object.assign(row, {state:'off', value:'Off  ·  tap to play the sound on the car speakers', run:useCarSpeakers});
+            if (mode === 'alsa') return video.aplay ? Object.assign(row, {state:'ok', value:'ALSA  ·  ' + video.aplay}) :
+                Object.assign(row, {state:'bad', value:'aplay is missing on the MGU: tap Fix to use the car speakers', run:useCarSpeakers});
+            if (!service) return Object.assign(row, {state:'bad', value:'Audio service mgu-gamestation-audio missing: update Video Hub in the MGU Store'});
+            const via = want === 'alsa' ? ' (ALSA has no aplay here)' : '';
+            if (routeError) return Object.assign(row, {state:'bad', value:'Car speakers' + via + ': ' + routeError,
+                run:() => { routeError = ''; route.taken = false; say('Car audio is tried again with the next video.'); }});
+            return Object.assign(row, {state:'ok', value:'Car speakers' + via + (route.owner ? '  ·  connected' : '  ·  connects when a video plays')});
         }
         function viewModel() {
             if (notice && Date.now() > notice.until) notice = null;
@@ -292,7 +347,8 @@ mgu.run({
         }
         function statusSnapshot() {
             return {
-                capabilities:{rendererV4:gpuReady(), ffmpeg:!!video.ffmpeg, ytDlp:!!video.resolver, aplay:!!video.aplay},
+                capabilities:{rendererV4:gpuReady(), ffmpeg:!!video.ffmpeg, ytDlp:!!video.resolver, aplay:!!video.aplay, carAudioService:carSocket.serviceUp()},
+                audio:{setting:ctx.settings.get('audio'), mode:audioMode(), route:safeText(route.info.state || ''), error:safeText(routeError)},
                 uplink:{state:uplink.status(), appLease:!!uplink.ownLease()},
                 phone:{serverListening:phone.listening, hasAddress:!!phone.currentHost(), firewallReady:!!network.ready,
                     firewallError:safeText(network.error || phone.error || '')},

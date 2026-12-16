@@ -367,23 +367,55 @@ class VideoBridge {
             // The frames still queued are shown first; a paused player finishes after it resumes.
             if (!this.queue.length && !this.paused) this._finish();
         });
-        if (audio === 'alsa') this._startAudio(input, seconds);
+        if (audio === 'car') this._startCarAudio(input, gen);
+        else if (audio === 'alsa') this._startAudio(input, seconds);
     }
-    _startAudio(input, seconds) {
-        if (!this.aplay) {
-            this.warning = 'aplay missing; playback is silent';
-            this.event('WARN', 'audio.missing', this.error);
+    /**
+     * Car speakers: opts.carSink() connects the BMW route (car_route.js) and resolves to the SmartX endpoint;
+     * the PCM goes there through the mgu-gamestation-audio service (car_socket.js). Connecting takes a moment
+     * while the picture already runs, so the sound starts where the picture is by then.
+     */
+    _startCarAudio(input, gen) {
+        if (!this.opts.carSink) { this.warning = 'Car audio route unavailable; playback is silent'; this.event('WARN', 'audio.missing', this.warning); return; }
+        this.warning = '';
+        Promise.resolve().then(() => this.opts.carSink()).then(device => {
+            if (gen !== this.generation || !this.playing || !device) return;
+            const spawnCar = this.opts.spawnCar || require('./car_socket').spawnService;
+            this._startAudio(input, this.position, {rate:48000, output:() => { const c = spawnCar('play', device); c.service = true; return c; }});
+            this.event('INFO', 'audio.car_connected', 'device=' + device);
+        }).catch(e => {
+            if (gen !== this.generation) return;
+            this.warning = 'Car audio: ' + (e && e.message || e) + ' - playback is silent';
+            this.event('ERROR', 'audio.car_failed', this.warning);
+        });
+    }
+    _startAudio(input, seconds, sink) {
+        const rate = sink ? sink.rate : 44100;
+        if (!sink && !this.aplay) {
+            this.warning = 'aplay missing; playback is silent. Choose Car speakers in Settings > Audio output.';
+            this.event('WARN', 'audio.missing', this.warning);
             return;
         }
         const args = ['-nostdin', '-hide_banner', '-loglevel', 'error', '-re'];
         if (seconds) args.push('-ss', String(seconds));
         if (/^https:\/\//i.test(input) && this.mediaProxyProvider()) args.push('-http_proxy', this.mediaProxyProvider());
-        args.push('-i', input, '-vn', '-ac', '2', '-ar', '44100', '-f', 's16le', 'pipe:1');
+        args.push('-i', input, '-vn', '-ac', '2', '-ar', String(rate), '-f', 's16le', 'pipe:1');
         try {
             this.audioDec = cp.spawn(this.ffmpeg, args, {stdio: ['ignore', 'pipe', 'ignore']});
-            this.audioOut = cp.spawn(this.aplay, ['-q', '-f', 'S16_LE', '-c', '2', '-r', '44100'], {stdio: ['pipe', 'ignore', 'ignore']});
+            this.audioOut = sink ? sink.output() : cp.spawn(this.aplay, ['-q', '-f', 'S16_LE', '-c', '2', '-r', String(rate)], {stdio: ['pipe', 'ignore', 'ignore']});
+            if (this.audioOut.service) {
+                const out = this.audioOut;
+                let why = '';
+                out.stdout.resume();
+                out.stderr.on('data', d => { why = String(d).trim().slice(-200); });
+                out.on('close', code => {
+                    if (this.audioOut !== out || !code) return;
+                    this.warning = 'Car audio stopped: ' + (why || 'exit ' + code);
+                    this.event('ERROR', 'audio.output_error', this.warning);
+                });
+            }
             const Dsp = this.dspClient || require('./kit/dsp-client');
-            this.audioFilter = new Dsp.PcmFilter({ sampleRate: 44100, channels: 2, source: 'mgu_video_hub', runtime: this.dspRuntime,
+            this.audioFilter = new Dsp.PcmFilter({ sampleRate: rate, channels: 2, source: 'mgu_video_hub', runtime: this.dspRuntime,
                 onFallback: (why) => {
                     this.log.warn('Video Hub: DSP bypass: ' + why);
                     this.event('WARN', 'audio.dsp_bypass', why);
@@ -415,7 +447,7 @@ class VideoBridge {
         this.paused = !this.paused;
         // The audio sink plays whatever it is given, so the audio pair is stopped and continued.
         const signal = this.paused ? 'SIGSTOP' : 'SIGCONT';
-        [this.audioDec, this.audioOut].forEach(p => { if (p) try { p.kill(signal); } catch (_) {} });
+        this._audioProcs().forEach(p => { try { p.kill(signal); } catch (_) {} });
         this.audioHeld = false;
         if (this.paused) {
             if (this.timer !== null) { clearTimeout(this.timer); this.timer = null; }
@@ -439,13 +471,15 @@ class VideoBridge {
     _holdAudio(on) {
         if (!!on === this.audioHeld || this.paused || !(this.audioDec || this.audioOut)) return;
         this.audioHeld = !!on;
-        [this.audioDec, this.audioOut].forEach(p => { if (p) try { p.kill(on ? 'SIGSTOP' : 'SIGCONT'); } catch (_) {} });
+        this._audioProcs().forEach(p => { try { p.kill(on ? 'SIGSTOP' : 'SIGCONT'); } catch (_) {} });
     }
+    /** The audio processes that take signals: the car's service socket does not (kill() closes it). */
+    _audioProcs() { return [this.audioDec, this.audioOut].filter(p => p && !p.service); }
     _stopAudio() {
         this.audioHeld = false;
         if (this.audioFilter) { try { this.audioFilter.destroy(); } catch (_) {} this.audioFilter = null; }
         if (this.audioDec) { try { this.audioDec.kill('SIGCONT'); this.audioDec.kill('SIGKILL'); } catch (_) {} this.audioDec = null; }
-        if (this.audioOut) { try { this.audioOut.kill('SIGCONT'); this.audioOut.kill('SIGKILL'); } catch (_) {} this.audioOut = null; }
+        if (this.audioOut) { const out = this.audioOut; this.audioOut = null; try { if (!out.service) out.kill('SIGCONT'); out.kill('SIGKILL'); } catch (_) {} }
     }
     stop() {
         const wasActive = !!(this.playing || this.resolving || this.child);
