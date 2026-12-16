@@ -70,7 +70,7 @@ mgu.run({
         const covers = new Covers(ctx.dataDir, log);
         // key -> {id, info, mtime, used}; info is the renderer connection's READY info (new on reconnect)
         const coverPics = new Map();
-        let coverUploads = 0, coverAskedAt = 0, coverAskedKey = '';
+        let coverUploads = 0, consoleUploads = 0, coverAskedAt = 0, coverAskedKey = '';
         const idrive = new IDrivePad();
         // Cluster / HUD: the running game as a cluster-render video layer (Settings > Also show game on).
         const mirror = new ScreenMirror({log, app: 'mgu_gamestation',
@@ -241,14 +241,14 @@ mgu.run({
                 typeof client._write !== 'function' || !gpuActive()) return null;
             const known = consolePics.get(kind);
             if (known && known.info === client.info) return known;
-            if (coverUploads >= COVER_UPLOADS_PER_TICK) return null;
+            if (consoleUploads >= COVER_UPLOADS_PER_TICK) return null;      // own budget: box art is not held back
             const png = Buffer.from(art.png, 'base64'), id = CONSOLE_FIRST + index;
             const pad = (4 - (png.length & 3)) & 3, b = Buffer.alloc(16 + png.length + pad);
             b.writeUInt32LE(X_PNG, 0); b.writeUInt32LE(8 + png.length + pad, 4);
             b.writeUInt32LE(id, 8); b.writeUInt32LE(CONSOLE_MAX, 12);
             png.copy(b, 16);
             if (!client._write(b)) return null;
-            coverUploads++;
+            consoleUploads++;
             const scale = Math.min(1, CONSOLE_MAX / Math.max(art.w, art.h));
             const pic = {id, w: Math.max(1, Math.round(art.w * scale)), h: Math.max(1, Math.round(art.h * scale)), info: client.info};
             consolePics.set(kind, pic);
@@ -892,7 +892,7 @@ mgu.run({
                     touch: !!spec.touch};
             }
             if (page === PAGE.GAMES && !browsing) {
-                coverUploads = 0;
+                coverUploads = 0; consoleUploads = 0;
                 m.home = true;
                 m.homePage = homePage;
                 const asked = [];

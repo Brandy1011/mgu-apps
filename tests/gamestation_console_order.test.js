@@ -44,6 +44,6 @@ Object.keys(art).forEach(k => {
     assert.strictEqual(png[25], 6, k + ' RGBA (transparent background)');
     assert.strictEqual(png[28], 0, k + ' not interlaced');
     const c = credits.find(x => x.console === k);
-    assert.ok(c && c.license === 'Public domain' && /^https:\/\/commons\.wikimedia\.org\/wiki\/File:/.test(c.page), k + ' credited');
+    assert.ok(c && /^(Public domain|CC0 1\.0)/.test(c.license) && /^https:\/\/commons\.wikimedia\.org\/wiki\/File:/.test(c.page), k + ' credited');
 });
 console.log('ok: console order (default, arranged, move, persist, reset) and ' + Object.keys(art).length + ' console pictures');

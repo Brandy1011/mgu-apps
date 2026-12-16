@@ -2,7 +2,7 @@
   "id": "mgu_gamestation",
   "title": "MGU GameStation",
   "description": "Offline retro games with GPU fullscreen, game audio, iDrive or phone controls and local saves. Parked only.",
-  "version": "0.15.0",
+  "version": "0.15.1",
   "vendor": "G21 Offline Lab",
   "loggingId": "OAG1",
   "iconGlyph": "GAME",

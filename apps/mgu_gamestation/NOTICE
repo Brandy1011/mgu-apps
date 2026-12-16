@@ -39,7 +39,8 @@ see tools/vendor_retro_cores.py for the exact modifications):
    tools/gamestation_mdcore and built by tools/vendor_gamestation_genesis.py.
 
 8. Console photographs (console_art.js, scaled down and cut out), by Evan-Amos,
-   released into the public domain by the author. Source: Wikimedia Commons; the
+   released into the public domain by the author or dedicated to it under
+   CC0 1.0 (per picture in the credits). Source: Wikimedia Commons; the
    file page of each picture is listed in the credits of console_art.js. Console
    names are trademarks of their owners and are used only to name the hardware.
 
