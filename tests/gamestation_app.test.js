@@ -617,6 +617,13 @@ async function testApp() {
             tick();
             assert.strictEqual(grabs[grabs.length - 1], false, 'five-second signal expiry');
         } finally { Date.now = realNow; }
+        ctx.settings.set('passengerPlayWhileMoving', true);
+        speed({speedVehicleCentreOfGravity: 640});
+        assert.ok(keys().includes('PAUSE'), 'passenger play permits pause and resume while moving');
+        assert.strictEqual(grabs[grabs.length - 1], false, 'passenger play releases iDrive gameplay capture');
+        speed({speedVehicleCentreOfGravity: 65535});
+        assert.ok(!keys().includes('PAUSE'), 'passenger play still needs a valid speed signal');
+        ctx.settings.set('passengerPlayWhileMoving', false);
         parked();
         // tabs keep the game; the Games page offers to go back
         hooks.tab(PAGE.GAMES);
@@ -738,6 +745,19 @@ async function testApp() {
             for (let i = 0; i < 100 && nativeFrames === held; i++) await new Promise(r => setTimeout(r, 15));
             assert.ok(nativeFrames > held, 'native emulator resumes after verified standstill');
             press('QUIT');
+            ctx.settings.set('passengerPlayWhileMoving', true);
+            speed({speedVehicleCentreOfGravity: 640});
+            press('GAME_0');
+            tick();
+            const beforeMovingPlay = nativeFrames;
+            for (let i = 0; i < 100 && nativeFrames === beforeMovingPlay; i++) await new Promise(r => setTimeout(r, 15));
+            assert.ok(nativeFrames > beforeMovingPlay, 'passenger play can start an emulator while moving');
+            ctx.settings.set('passengerPlayWhileMoving', false);
+            const beforeDisable = nativeFrames;
+            await new Promise(r => setTimeout(r, 80));
+            assert.strictEqual(nativeFrames, beforeDisable, 'disabling passenger play stops native frames immediately');
+            press('QUIT');
+            parked();
 
             // Direct video with a renderer that offers video frames: a DS game, its touch screen.
             const nds = path.join(APP, '../../native/gamestation-retro/nds.so');
@@ -797,7 +817,9 @@ async function testApp() {
                 }
                 // Box art: the PNG goes to the renderer once (X_PNG), the tile draws it with op 18.
                 const {png} = require('./gamestation_covers.test');
-                fs.mkdirSync(path.join(dir, 'covers', 'nds'), {recursive: true});
+                const coversDir = path.join(dir, 'covers');
+                if (!fs.existsSync(coversDir)) fs.mkdirSync(coversDir);
+                fs.mkdirSync(path.join(coversDir, 'nds'));
                 fs.writeFileSync(path.join(dir, 'covers', 'nds', 'GS_Test.nds.png'), png(180, 160));
                 hooks.tab(PAGE.GAMES);
                 tick(); tick();

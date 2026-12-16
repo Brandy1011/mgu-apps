@@ -143,11 +143,11 @@ $('sound').addEventListener('click',function(){
 document.addEventListener('visibilitychange',function(){if(!document.hidden&&snd.ctx&&snd.ctx.resume)snd.ctx.resume()});
 function show(){var s=$('status'),p=$('pause'),n=$('now');soundUi();
  if(!ws||ws.readyState!==1){s.textContent='OFFLINE';s.className='bad';p.hidden=true;return}
- if(state.moving){s.textContent=state.lock==='nosignal'?'NO SPEED SIGNAL':'CAR MOVING';s.className='bad'}else if(state.paused){s.textContent='PAUSED';s.className=''}else{s.textContent='CONNECTED';s.className='good'}
+ if(state.blocked){s.textContent=state.lock==='nosignal'?'NO SPEED SIGNAL':'CAR MOVING';s.className='bad'}else if(state.paused){s.textContent='PAUSED';s.className=''}else{s.textContent=state.moving?'PASSENGER PLAY':'CONNECTED';s.className='good'}
  n.innerHTML='';if(state.title){var b=document.createElement('b');b.textContent=state.title;n.appendChild(b)}else n.textContent='Pick a game on the BMW screen';
  var allowed=BUTTONS[state.kind]||[],play=player===1?state.controllerMode!=='idrive'&&state.controllerMode!=='hybrid':
   state.players===2&&(state.controllerMode==='phones'||state.controllerMode==='hybrid');
- var enabled=!!state.title&&play&&!state.moving&&!state.paused;
+ var enabled=!!state.title&&play&&!state.blocked&&!state.paused;
  Array.prototype.forEach.call(document.querySelectorAll('[data-key]'),function(el){
   var key=el.getAttribute('data-key');el.hidden=!play||allowed.indexOf(key)<0;el.disabled=!enabled;
   var sega=state.kind==='sms'||state.kind==='gg';
@@ -175,7 +175,7 @@ function show(){var s=$('status'),p=$('pause'),n=$('now');soundUi();
  p.hidden=!state.title||!play;p.textContent=state.paused?'Resume':'Pause'}
 function connect(){ws=new WebSocket('ws://'+location.host+'/?t='+encodeURIComponent(token)+'&p='+player);ws.binaryType='arraybuffer';
  ws.onopen=function(){release();clearInterval(timer);timer=setInterval(sendKeys,400);if(snd.on)send({type:'sound',on:true});show()};
- ws.onmessage=function(e){if(typeof e.data!=='string'){playPcm(e.data);return}try{var m=JSON.parse(e.data);if(m.type==='state'){if(state.kind!==m.kind||state.title!==m.title||m.paused||m.moving||state.controllerMode!==m.controllerMode)release();state=m;show()}}catch(_){}};
+ ws.onmessage=function(e){if(typeof e.data!=='string'){playPcm(e.data);return}try{var m=JSON.parse(e.data);if(m.type==='state'){if(state.kind!==m.kind||state.title!==m.title||m.paused||m.blocked||state.controllerMode!==m.controllerMode)release();state=m;show()}}catch(_){}};
  ws.onclose=function(){clearInterval(timer);release();show();setTimeout(connect,1500)};
  ws.onerror=function(){};}
 // Buttons: each follows its own finger (several at once).
@@ -187,7 +187,7 @@ Array.prototype.forEach.call(document.querySelectorAll('[data-key]'),function(b)
 // D-pad: one touch area, direction from the thumb's position (8 ways, small dead zone).
 (function(){var pad=$('dpad'),id=null,dirs=['up','down','left','right'];
  function apply(set){dirs.forEach(function(d){var v=set.indexOf(d)>=0;$('g-'+d).classList.toggle('on',v);setKey(d,v)})}
- function at(e){if(state.paused||state.moving)return [];var r=pad.getBoundingClientRect(),x=(e.clientX-r.left)/r.width-.5,y=(e.clientY-r.top)/r.height-.5,s=[];
+ function at(e){if(state.paused||state.blocked)return [];var r=pad.getBoundingClientRect(),x=(e.clientX-r.left)/r.width-.5,y=(e.clientY-r.top)/r.height-.5,s=[];
   if(Math.sqrt(x*x+y*y)<.1)return s;var a=Math.atan2(y,x)*180/Math.PI;
   if(a>-157.5&&a<-22.5)s.push('up');if(a>22.5&&a<157.5)s.push('down');if(a>112.5||a<-112.5)s.push('left');if(a>-67.5&&a<67.5)s.push('right');return s}
  pad.addEventListener('pointerdown',function(e){e.preventDefault();id=e.pointerId;try{pad.setPointerCapture(id)}catch(_){}apply(at(e))});
@@ -266,7 +266,7 @@ function pollPad(){var list=[],g=null,i,next={},id='',k,changed=false;
   for(k in all)if(allowed.indexOf(k)>=0)next[k]=true;
   var ax=ANALOG.indexOf(state.kind)>=0?padAxes(g.axes):null;if(String(ax)!==String(pad.axes)){pad.axes=ax;changed=true}
   var home=!!g.buttons[16]&&g.buttons[16].pressed;if(home&&!pad.home)send({type:'gameMenu'});pad.home=home}
- if(state.paused||state.moving||$('games').className==='open'){next={};if(pad.axes){pad.axes=null;changed=true}}
+ if(state.paused||state.blocked||$('games').className==='open'){next={};if(pad.axes){pad.axes=null;changed=true}}
  for(k in next)if(!pad.keys[k])changed=true;for(k in pad.keys)if(!next[k])changed=true;
  pad.keys=next;if(changed){if(buzz&&Object.keys(next).length)navigator.vibrate(4);sendKeys()}
  if(id!==pad.id){pad.id=id;var c=$('pad-ctl');c.hidden=!id;c.title=id;if(id)$('hint').textContent='Controller: '+id+'. Keep this page open with the screen on.'}

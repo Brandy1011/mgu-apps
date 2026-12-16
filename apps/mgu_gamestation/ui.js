@@ -486,17 +486,18 @@ function makeUi(G, colors) {
         }
         footer(cv, t, m, 'Copy or download the log from the paired phone.', [
             d.states && {text: 'Slot ' + d.slot, w: 120, key: 'STATE_SLOT', run: a.nextSlot},
-            d.states && {text: 'Save', w: 110, key: 'STATE_SAVE', run: a.storeState, off: !m.allowed},
-            d.states && {text: 'Load', w: 110, key: 'STATE_LOAD', run: a.loadState, off: !m.allowed},
-            a.gpuTest && {text: d.gpuTest ? 'Stop GPU test' : 'Test GPU Image', w: 195, key: 'GPU_TEST', run: a.gpuTest, off: !m.allowed},
+            d.states && {text: 'Save', w: 110, key: 'STATE_SAVE', run: a.storeState, off: m.parked === false || !m.allowed},
+            d.states && {text: 'Load', w: 110, key: 'STATE_LOAD', run: a.loadState, off: m.parked === false || !m.allowed},
+            a.gpuTest && {text: d.gpuTest ? 'Stop GPU test' : 'Test GPU Image', w: 195, key: 'GPU_TEST', run: a.gpuTest, off: m.parked === false || !m.allowed},
             a.audioDiagnostics && {text: d.audioPage ? 'Performance' : 'Audio diagnostics', w: 205, key: 'AUDIO_DIAG', run: a.audioDiagnostics},
-            {text: d.tone ? 'Stop speaker test' : 'Test Speaker', w: 195, key: 'TONE', run: a.tone, off: !m.allowed},
+            {text: d.tone ? 'Stop speaker test' : 'Test Speaker', w: 195, key: 'TONE', run: a.tone, off: m.parked === false || !m.allowed},
         ]);
     }
 
     function draw(cv, t, m, a) {
         cv.clear(t.bg);
-        const badge = m.allowed ? {text: 'PARKED', color: t.ok || t.accent} :
+        const badge = m.allowed ? (m.lock === 'moving' ? {text: 'PASSENGER PLAY', color: t.warn} :
+            {text: 'PARKED', color: t.ok || t.accent}) :
             {text: m.lock === 'moving' ? 'MOVING' : 'NO SPEED SIGNAL', color: t.crit};
         const badges = [m.game && m.page !== PAGE.PLAY ? {text: m.game.paused ? 'GAME PAUSED' : 'GAME RUNNING', color: t.accent2 || t.accent} : null, badge];
         const immersive = m.page === PAGE.PLAY && m.game && (m.game.displayMode === 'immersive' || m.game.displayMode === 'absolute') &&
