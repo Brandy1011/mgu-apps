@@ -26,7 +26,7 @@ mgu.run({
     async start(ctx) {
         const log = ctx.log;
         const ui = makeUi(G, kitCanvas);
-        const diagnostics = new Diagnostics(ctx.dataDir, ctx.spec && ctx.spec.version || '0.4.4');
+        const diagnostics = new Diagnostics(ctx.dataDir, ctx.spec && ctx.spec.version || '0.4.5');
         const record = (level, event, detail) => diagnostics.add(level, event, detail);
         const guard = new ParkedGuard();
         const links = new LinkStore(ctx.dataDir);
@@ -110,14 +110,20 @@ mgu.run({
          */
         function halt(text, event) {
             if (!busy() || video.audioOnly) return;
-            if (DRIVING.indexOf(event) >= 0 && soundOnly(event)) return;
+            if (DRIVING.indexOf(event) >= 0) {
+                // a YouTube link still being looked up: let it finish, the next frame's check turns it into sound only
+                // (that check runs before anything is drawn, so no picture is shown while moving)
+                if (video.resolving && soundWanted()) return;
+                if (soundOnly(event)) return;
+            }
             stop(); say(text, 'warn');
             record('WARN', event, text);
         }
         const DRIVING = ['safety.playback_stopped', 'safety.signal_stale'];   // the car moves, or no fresh speed
+        const soundWanted = () => ctx.settings.get('driveAudio') !== 'stop' && audioMode() !== 'off' && !!current;
         function soundOnly(event) {
             const audio = audioMode();
-            if (ctx.settings.get('driveAudio') === 'stop' || audio === 'off' || !current || !video.playing || video.resolving) return false;
+            if (!soundWanted() || !video.playing || video.resolving) return false;
             lastVideoBind = 0; mirror.setActive(false, 'sound only');
             const wasPaused = video.paused;
             if (!video.startAudioOnly(video.position, audio)) return false;

@@ -1,7 +1,22 @@
-# MGU Video Hub 0.4.4 (experimental)
+# MGU Video Hub 0.4.5 (experimental)
 
 An independent BMW iDrive 7 / MGU video app in `NamelsMissing/mgu-apps`.
 UI language: English. It never writes to vehicle control units.
+
+## What changed in 0.4.5
+
+The sound is meant to work always:
+
+- **On out of the box:** *Audio output* now starts at **Car speakers** (was *Off*). A setting you
+  chose yourself is kept; *ALSA* without `aplay` still plays on the car speakers.
+- **Comes back by itself:** when the car route cannot be connected (speakers not ready yet,
+  AudioManager busy) or the connection to the audio service breaks, Video Hub tries again while
+  the video plays (after 2, 4, 8 s, then every 15 s) and the sound continues from where the video
+  is. The Player shows *trying again* meanwhile. Only a source the driver picked themselves
+  (radio, CarPlay) is not taken back automatically: Play / a new video takes the speakers again.
+- **YouTube while moving off:** a link still being looked up no longer stops when the car moves;
+  it plays on as sound only (or on the central display with *Central display playback while
+  driving*).
 
 ## What changed in 0.4.4
 

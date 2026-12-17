@@ -56,6 +56,7 @@ async function main() {
         await new Promise(r => setTimeout(r, 20));
         assert.ok(/Car audio: BMW front speakers unavailable/.test(b2.warning), b2.warning);
         assert.strictEqual(b2.error, '');
+        b2.stop();
         // stopped before the route answered: no sound starts
         const before = spawned.length;
         const b3 = new VideoBridge({ warn() {} }, { ffmpeg: '/test/ffmpeg', aplay: null, resolver: null, spawnCar,
@@ -65,7 +66,30 @@ async function main() {
         b3.generation = 2;
         await new Promise(r => setTimeout(r, 30));
         assert.strictEqual(spawned.length, before, 'a stale route answer starts nothing');
-        console.log('Video Hub car audio tests passed: CarLifeMedia via service, sync start, pause without closing, failures as warnings');
+        // the sound comes back by itself: a failed route is tried again, so is a service connection that broke
+        let calls = 0, outs = [];
+        const spawnCar2 = (cmd, dev) => { const c = spawnCar(cmd, dev); outs.push(c); return c; };
+        const b4 = new VideoBridge({ warn() {} }, { ffmpeg: '/test/ffmpeg', aplay: null, resolver: null, spawnCar: spawnCar2, retryMs: 10,
+            carSink: () => ++calls < 3 ? Promise.reject(new Error('BMW front speakers unavailable')) : Promise.resolve('plug:smartx:CarLifeMedia_CF_48_STEREO'),
+            onEvent: () => {}, dspClient: { PcmFilter: PassThrough } });
+        b4.playing = true; b4.generation = 1; b4.frames = 1; b4.position = 30;
+        b4._startCarAudio('/test/v.mp4', 1);
+        await new Promise(r => setTimeout(r, 150));
+        assert.strictEqual(calls, 3, 'tried again until the route connected');
+        assert.ok(b4.audioOut && outs.length === 1, 'sound on after the retries');
+        assert.strictEqual(b4.warning, '', 'no warning left once it plays');
+        b4.position = 41;
+        outs[0].emit('close', 1);                          // the service went away
+        assert.strictEqual(b4.audioOut, null);
+        await new Promise(r => setTimeout(r, 80));
+        assert.strictEqual(outs.length, 2, 'a broken service connection is made again');
+        const dec4 = spawned[spawned.length - 1];
+        assert.strictEqual(dec4.args[dec4.args.indexOf('-ss') + 1], '41', 'from where the video is by then');
+        b4.stop();
+        const n = calls;
+        await new Promise(r => setTimeout(r, 80));
+        assert.strictEqual(calls, n, 'nothing is retried after Stop');
+        console.log('Video Hub car audio tests passed: CarLifeMedia via service, sync start, pause without closing, failures as warnings, retries until the sound plays');
     } finally { cp.spawn = original; bridge.dispose(); }
 }
 main().catch((e) => { console.error(e.stack); process.exit(1); });

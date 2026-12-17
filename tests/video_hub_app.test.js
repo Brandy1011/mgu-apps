@@ -88,6 +88,9 @@ async function run() {
         const manifest = JSON.parse(fs.readFileSync(path.join(APP, 'app.json'), 'utf8'));
         const declared = manifest.screens[0].buttons.map(b => b[0]).filter(id => id !== 'BTN_SETTINGS').sort();
         assert.deepStrictEqual(declared, Object.keys(clicks).sort(), 'every bar button in app.json has a handler, and the other way round');
+        const option = key => manifest.settings.find(x => x.key === key).default;
+        assert.strictEqual(option('audio'), 'car', 'sound is on out of the box (car speakers)');
+        assert.strictEqual(option('driveAudio'), 'sound', 'and goes on when the picture must stop');
 
         // library: the uploaded clip is listed; without a speed value nothing plays
         assert.deepStrictEqual(keys(), ['ITEM_0', 'RESCAN']);

@@ -257,6 +257,8 @@ class VideoBridge {
     _halt() {
         if (this.timer !== null) { clearTimeout(this.timer); this.timer = null; }
         if (this.clock) { clearInterval(this.clock); this.clock = null; }
+        if (this.carRetry) { clearTimeout(this.carRetry); this.carRetry = null; }
+        this.carRetries = 0;
         this.audioOnly = false;
         if (this.child) { try { this.child.kill('SIGKILL'); } catch (_) {} this.child = null; }
         this._stopAudio();
@@ -395,12 +397,29 @@ class VideoBridge {
             if (gen !== this.generation || !this.playing || !device) return;
             const spawnCar = this.opts.spawnCar || require('./car_socket').spawnService;
             this._startAudio(input, this.position, {rate:48000, output:() => { const c = spawnCar('play', device); c.service = true; return c; }});
+            if (this.audioOut) { this.carRetries = 0; this.warning = ''; }
             this.event('INFO', 'audio.car_connected', 'device=' + device);
         }).catch(e => {
             if (gen !== this.generation) return;
-            this.warning = 'Car audio: ' + (e && e.message || e) + ' - playback is silent';
+            this.warning = 'Car audio: ' + (e && e.message || e) + ' - trying again';
             this.event('ERROR', 'audio.car_failed', this.warning);
+            this._retryCarAudio(input, gen);
         });
+    }
+    /**
+     * The sound must not stay off: a car route that failed, or a service connection that broke, is tried
+     * again while the video plays (2, 4, 8, then every 15 s), from where the video is by then.
+     */
+    _retryCarAudio(input, gen) {
+        if (gen !== this.generation || !this.playing || this.carRetry) return;
+        const n = this.carRetries = (this.carRetries || 0) + 1;
+        const delay = (this.opts.retryMs || 2000) * Math.pow(2, Math.min(n - 1, 3));
+        this.carRetry = setTimeout(() => {
+            this.carRetry = null;
+            if (gen !== this.generation || !this.playing || this.audioOut) return;
+            this.event('INFO', 'audio.car_retry', 'attempt=' + n);
+            this._startCarAudio(input, gen);
+        }, Math.min(delay, 15000));
     }
     _startAudio(input, seconds, sink) {
         const rate = sink ? sink.rate : 44100;
@@ -421,10 +440,14 @@ class VideoBridge {
                 let why = '';
                 out.stdout.resume();
                 out.stderr.on('data', d => { why = String(d).trim().slice(-200); });
+                const gen = this.generation;
                 out.on('close', code => {
-                    if (this.audioOut !== out || !code) return;
-                    this.warning = 'Car audio stopped: ' + (why || 'exit ' + code);
+                    if (this.audioOut !== out) return;
+                    if (!code && this.ended) return;
+                    this.warning = 'Car audio stopped: ' + (why || 'exit ' + code) + ' - trying again';
                     this.event('ERROR', 'audio.output_error', this.warning);
+                    this._stopAudio();
+                    this._retryCarAudio(input, gen);
                 });
             }
             const Dsp = this.dspClient || require('./kit/dsp-client');
