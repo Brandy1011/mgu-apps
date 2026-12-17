@@ -91,7 +91,7 @@ class AudioOutput {
     constructor(dataDir, options) {
         const opts = options || {};
         this.readDevice = opts.readDevice || (() => readDevice(dataDir));
-        // The service (Store tool mgu-gamestation-audio 0.3.0) holds the SmartX group; without it the helper
+        // The service (Store tool mgu-gamestation-audio 0.3.1) holds the SmartX group; without it the helper
         // runs as the app's own child (works only for endpoints the app's uid may open).
         this.spawn = opts.spawn || ((command, args, o) => serviceUp() ? spawnService('play', args[0]) : spawn(command, args, o));
         this.command = opts.command || HELPER;

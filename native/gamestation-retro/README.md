@@ -1,4 +1,6 @@
-# GameStation Retro Cores 0.5.0
+# GameStation Retro Cores 0.5.1
+
+0.5.1: the MGU has its dynamic loader only at `/lib/ld-linux-x86-64.so.2` (there is no `/lib64`), but the worker binary asked for `/lib64/ld-linux-x86-64.so.2`, so on the car it never started (`not found`, spawn `ENOENT`). The interpreter path is now set to the MGU's loader with `tools/set_elf_interpreter.py` (21 bytes of the program header; the code is unchanged), and the build does the same. To run it on an ordinary Linux host for tests, provide the same path, e.g. `ln -s /lib64/ld-linux-x86-64.so.2 /lib/ld-linux-x86-64.so.2`. GameStation therefore fell back to its JavaScript cores where it has one; with 0.5.1 the native cores start on the car. The cores (`*.so`) are unchanged.
 
 The MGU Store deploys this tool under `/var/opt/mgu-gamestation-retro/current/`. GameStation starts one child for the selected game and closes it on quit or failure. Its paused process waits for a frame request. There are no units, boot services, network sockets or persistent changes to uninstall. The tool targets Linux x86-64 and glibc 2.17 or later.
 

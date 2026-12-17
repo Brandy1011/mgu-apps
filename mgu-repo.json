@@ -97,7 +97,7 @@
       "id": "mgu_gamestation",
       "kind": "app",
       "title": "MGU GameStation",
-      "version": "0.16.2",
+      "version": "0.16.3",
       "path": "apps/mgu_gamestation",
       "icon": "icon.png",
       "mguHmi": [
@@ -107,8 +107,8 @@
         "mgu-render": "0.6.25",
         "mgu-inputgate": "1.0.0",
         "mgu-game-net": "0.1.0",
-        "mgu-gamestation-audio": "0.3.0",
-        "mgu-gamestation-retro": "0.5.0"
+        "mgu-gamestation-audio": "0.3.1",
+        "mgu-gamestation-retro": "0.5.1"
       },
       "build": {
         "python": "tools/build_store_app.py",
@@ -136,7 +136,7 @@
         "mgu-video-net": "0.1.0",
         "mgu-video-ffmpeg": "1.0.0",
         "mgu-video-ytdlp": "1.1.0",
-        "mgu-gamestation-audio": "0.3.0"
+        "mgu-gamestation-audio": "0.3.1"
       },
       "build": {
         "python": "tools/build_store_app.py",
@@ -198,7 +198,7 @@
       "id": "mgu-gamestation-audio",
       "kind": "tool",
       "title": "GameStation PCM Output",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "path": "native/gamestation-audio",
       "mguHmi": [
         "ID7"
@@ -209,7 +209,7 @@
       "id": "mgu-gamestation-retro",
       "kind": "tool",
       "title": "GameStation Retro Cores",
-      "version": "0.5.0",
+      "version": "0.5.1",
       "path": "native/gamestation-retro",
       "mguHmi": [
         "ID7"
@@ -377,7 +377,7 @@
       },
       "requires": {
         "mgu-sound-net": "0.1.0",
-        "mgu-sound-pcm": "0.1.0",
+        "mgu-sound-pcm": "0.1.1",
         "mgu-equalizer-dsp": "0.4.2"
       }
     },
@@ -396,7 +396,7 @@
       "id": "mgu-sound-pcm",
       "kind": "tool",
       "title": "Active Sound PCM Output",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "path": "native/sound-pcm",
       "mguHmi": [
         "ID7"

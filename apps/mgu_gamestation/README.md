@@ -1,10 +1,14 @@
-# MGU GameStation 0.16.2
+# MGU GameStation 0.16.3
 
 GameStation runs retro games offline on BMW iDrive 7 with the MGU Node.js 8 OAP runtime. The BMW screen renders the games. The app-menu icon uses 98 × 81 visible artwork centred in its 140 × 140 transparent canvas. Phones provide controls and ROM management over the car's local Wi-Fi. Bring your own legally obtained ROMs.
 
 ## Passenger play while moving
 
 Enable **Settings → Passenger play while moving (phone)** to let passengers continue playing on the centre display with a paired phone or a gamepad connected to that phone. The option defaults to off. While moving, the app temporarily switches iDrive gameplay to phone input and restores your controller setup once parked. The centre display and phone show the passenger-play status. Cluster and HUD mirroring, speaker and GPU tests, and manual save-state controls stay parked-only. A missing, invalid or stale speed signal pauses the game in either mode.
+
+## New in 0.16.3: sound on the car speakers really plays
+
+The car-speaker sound of 0.14.0 never started on the car: the native helpers were linked for `/lib64/ld-linux-x86-64.so.2`, but the MGU has its loader only at `/lib/ld-linux-x86-64.so.2`. The audio service ran, yet every start of the PCM helper failed with `spawn …/mgu-gamestation-audio ENOENT` (in the log as `audio: ALSA endpoint: spawn … ENOENT`). The same applied to the native emulator worker, so GameStation used its JavaScript cores where it has them. GameStation 0.16.3 requires the fixed Store tools **GameStation PCM Output 0.3.1** and **GameStation Retro Cores 0.5.1**; the app itself is unchanged apart from that.
 
 ## New in 0.16.2
 
