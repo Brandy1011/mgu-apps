@@ -246,6 +246,8 @@ class VideoBridge {
     /** Stop decoding but keep the last picture and the position (end of file, decoder error). */
     _halt() {
         if (this.timer !== null) { clearTimeout(this.timer); this.timer = null; }
+        if (this.clock) { clearInterval(this.clock); this.clock = null; }
+        this.audioOnly = false;
         if (this.child) { try { this.child.kill('SIGKILL'); } catch (_) {} this.child = null; }
         this._stopAudio();
         this.queue = []; this.tail = Buffer.alloc(0);
@@ -367,6 +369,7 @@ class VideoBridge {
             // The frames still queued are shown first; a paused player finishes after it resumes.
             if (!this.queue.length && !this.paused) this._finish();
         });
+        this.input = input;
         if (audio === 'car') this._startCarAudio(input, gen);
         else if (audio === 'alsa') this._startAudio(input, seconds);
     }
@@ -435,11 +438,45 @@ class VideoBridge {
                 this.warning = 'Audio output: ' + e.message; this.event('ERROR', 'audio.output_error', this.warning);
             });
             // Silent until the first picture: the decoder needs a moment that the audio pair does not.
-            if (!this.frames) this._holdAudio(true);
+            if (!this.frames && !this.audioOnly) this._holdAudio(true);
+            const dec = this.audioDec;
+            dec.on('close', () => { if (this.audioOnly && this.audioDec === dec && this.playing) this._audioOnlyEnded(); });
         } catch (e) {
             this.warning = 'Audio unavailable: ' + e.message;
             this.event('ERROR', 'audio.start_failed', this.warning); this._stopAudio();
         }
+    }
+    /**
+     * Sound only (driving): the picture's decoder and frame buffer are gone, the sound of the same input goes
+     * on from `seconds` (as decided by the app: 'car' or 'alsa'), and the position follows the wall clock.
+     * start() again (parked) brings the picture back where the sound is. Returns false without sound.
+     */
+    startAudioOnly(seconds, audio) {
+        const input = this.input, source = this.source, duration = this.duration;
+        if (!input || !source || (audio !== 'car' && audio !== 'alsa')) return false;
+        this.stop();
+        this.source = source; this.input = input; this.duration = duration;
+        this.audioOnly = true;
+        this.position = Math.max(0, Number(seconds) || 0);
+        this.playing = true; this.paused = false; this.ended = false; this.error = ''; this.warning = '';
+        this.frames = 0; this.decoderDone = false; this.queue = [];
+        this.status = 'Sound only';
+        const gen = this.generation;
+        if (audio === 'car') this._startCarAudio(input, gen); else this._startAudio(input, this.position);
+        let last = Date.now();
+        this.clock = setInterval(() => {
+            const now = Date.now();
+            if (gen === this.generation && this.playing && !this.paused && !this.audioHeld) this.position += (now - last) / 1000;
+            last = now;
+            if (this.duration && this.position >= this.duration) this.position = this.duration;
+        }, 250);
+        this.event('INFO', 'playback.sound_only', 'audio=' + audio + ' at=' + Math.round(this.position) + 's');
+        return true;
+    }
+    _audioOnlyEnded() {
+        this._halt();
+        this.ended = true; this.status = 'Finished';
+        this.event('INFO', 'playback.sound_only_ended', 'at=' + Math.round(this.position) + 's');
     }
     /** Pause or resume. The decoder is never signalled: it waits on its full output pipe. */
     pause() {
@@ -453,7 +490,7 @@ class VideoBridge {
             if (this.timer !== null) { clearTimeout(this.timer); this.timer = null; }
             this.status = 'Paused';
         } else {
-            this.status = 'Playing'; this.due = 0;
+            this.status = this.audioOnly ? 'Sound only' : 'Playing'; this.due = 0;
             if (this.queue.length) this._schedule();
             else if (this.decoderDone) this._finish();
         }

@@ -26,7 +26,7 @@ mgu.run({
     async start(ctx) {
         const log = ctx.log;
         const ui = makeUi(G, kitCanvas);
-        const diagnostics = new Diagnostics(ctx.dataDir, ctx.spec && ctx.spec.version || '0.4.1');
+        const diagnostics = new Diagnostics(ctx.dataDir, ctx.spec && ctx.spec.version || '0.4.2');
         const record = (level, event, detail) => diagnostics.add(level, event, detail);
         const guard = new ParkedGuard();
         const links = new LinkStore(ctx.dataDir);
@@ -98,10 +98,29 @@ mgu.run({
 
         /* ---------------- safety: parked only, screen visible and in front ---------------- */
         const busy = () => video.playing || !!video.resolving;
+        /**
+         * The picture must go (moving, no fresh speed, screen hidden, focus lost). With Settings > While driving:
+         * Keep the sound and an audio output on, a playing video goes on as sound only: the picture's decoder,
+         * the frame buffer and the cluster / HUD layers are gone, the sound goes on from where the picture was.
+         * Sound only is already what is allowed, so it is not stopped again.
+         */
         function halt(text, event) {
-            if (!busy()) return;
+            if (!busy() || video.audioOnly) return;
+            if (DRIVING.indexOf(event) >= 0 && soundOnly(event)) return;
             stop(); say(text, 'warn');
             record('WARN', event, text);
+        }
+        const DRIVING = ['safety.playback_stopped', 'safety.signal_stale'];   // the car moves, or no fresh speed
+        function soundOnly(event) {
+            const audio = audioMode();
+            if (ctx.settings.get('driveAudio') === 'stop' || audio === 'off' || !current || !video.playing || video.resolving) return false;
+            lastVideoBind = 0; mirror.setActive(false, 'sound only');
+            const wasPaused = video.paused;
+            if (!video.startAudioOnly(video.position, audio)) return false;
+            if (wasPaused) video.pause();
+            say('Picture off while driving. The sound goes on.', 'info');
+            record('INFO', 'playback.sound_only', 'reason=' + event);
+            return true;
         }
         ctx.signals.watch('de.bmw.infotainment.vehicle.Vehicle2', '1', {
             statusCarSpeed2: v => {
@@ -174,7 +193,16 @@ mgu.run({
                 {type:'local', id:item.id, path:item.path, name:item.title, kind:item.source === 'USB' ? 'USB' : 'Library'}, 0);
         }
         function toggle() {
-            if (!guard.allowed()) { stop(); say(guard.hint(), 'warn'); return; }
+            // sound only: pause / resume while driving; parked, Play brings the picture back where the sound is
+            if (video.audioOnly && (!guard.allowed() || !gpuReady())) { video.pause(); return; }
+            if (video.audioOnly) { route.taken = false; begin(current, video.position); return; }
+            if (!guard.allowed()) {
+                if (current && !video.playing && audioMode() !== 'off' && ctx.settings.get('driveAudio') !== 'stop' && video.input && video.source === current) {
+                    // stopped or paused earlier: Play while driving starts the sound only
+                    if (video.startAudioOnly(video.position, audioMode())) { say('Sound only while driving.'); return; }
+                }
+                stop(); say(guard.hint(), 'warn'); return;
+            }
             if (video.resolving) return;
             if (video.playing) video.pause();
             else if (current) { route.taken = false; begin(current, video.ended || video.error ? 0 : video.position); }
@@ -184,11 +212,12 @@ mgu.run({
             if (!current || !video.playing) return;
             const target = Math.max(0, video.position + delta);
             if (video.duration && target >= video.duration - 1) { say('That is past the end of the video.'); return; }
+            if (video.audioOnly && !guard.allowed()) { video.startAudioOnly(target, audioMode()); return; }
             begin(current, target);
         }
         function open(next) {
             if (next === PAGE.PLAYER && !current) { say('Choose a video in Library or YouTube.'); return; }
-            if (page === PAGE.PLAYER && next !== PAGE.PLAYER) stop();
+            if (page === PAGE.PLAYER && next !== PAGE.PLAYER && !video.audioOnly) stop();
             if (next !== page) notice = null;
             page = next;
             if (next === PAGE.LIBRARY) rescan();
@@ -331,12 +360,13 @@ mgu.run({
                 m.list = listOf(page); m.list.total = entries(page).length;
                 listPage[page] = m.list.page;
             } else if (page === PAGE.PLAYER) {
-                const starting = !!video.resolving || (video.playing && video.frames === 0);
+                const starting = !!video.resolving || (video.playing && !video.audioOnly && video.frames === 0);
                 m.player = {title:current ? current.name : '', kind:current ? current.kind : '',
                     status:video.status, error:video.error, position:video.position, duration:video.duration,
                     playing:video.playing, paused:video.paused, ended:video.ended, busy:starting,
+                    soundOnly:!!video.audioOnly, showPicture:!!video.audioOnly && guard.allowed(),
                     nearEnd:!!(video.duration && video.position + 15 >= video.duration - 1),
-                    picture:gpuReady() && video.fd !== null && video.frames > 0, warning:video.warning,
+                    picture:gpuReady() && !video.audioOnly && video.fd !== null && video.frames > 0, warning:video.warning,
                     screens:[{name:'CID', state:gpuReady() ? 'ok' : 'bad'}].concat(mirror.rows().filter(r => r.on)
                         .map(r => ({name:r.name, state:r.state})))};
             } else {
@@ -406,7 +436,7 @@ mgu.run({
             if (now - lastScan > 15000 && page === PAGE.LIBRARY) rescan();
             // Cluster / HUD: only while a video plays (or is paused) on the Player page and the car is parked.
             mirror.configure(ctx.settings.get('mirror'));
-            mirror.setActive(guard.allowed() && page === PAGE.PLAYER && video.playing && !!current, 'player closed');
+            mirror.setActive(guard.allowed() && page === PAGE.PLAYER && video.playing && !video.audioOnly && !!current, 'player closed');
             mirror.tick();
             const cv = ui.draw(ctx.canvas(W, H), ctx.theme(), viewModel(), actions);
             return ctx.ui.image('MAIN_GFX', cv);

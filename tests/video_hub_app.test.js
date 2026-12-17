@@ -160,6 +160,40 @@ async function run() {
         await sleep(50);
         clicks.BTN_PAGE(); assert.deepStrictEqual(keys(), ['ITEM_0', 'RESCAN']);
 
+        // While driving (default "Picture off, sound goes on"): the sound goes on, the picture does not
+        const sink = path.join(dir, 'fake-aplay');
+        fs.writeFileSync(sink, '#!/bin/sh\ncat > /dev/null\n', {mode:0o755});
+        video.aplay = sink; settings.audio = 'alsa';
+        video.dspClient = {PcmFilter:require('stream').PassThrough};   // the kit's DSP client is not next to the app here
+        hooks.tab(0); parked(); press('ITEM_0');
+        await until(() => video.frames > 3, 5000, 'frames before driving');
+        await until(() => video.position > 0.5, 3000, 'some playback');
+        const at = video.position;
+        speed({speedVehicleCentreOfGravity:640});
+        assert.ok(video.playing && video.audioOnly, 'moving: sound only');
+        assert.ok(video.audioDec && video.audioOut, 'the sound pipeline runs');
+        assert.ok(!video.child && video.fd === null, 'no picture decoder, no frame buffer');
+        assert.ok(Math.abs(video.position - at) < 0.5, 'the sound starts where the picture was');
+        assert.ok(!hasVideoOp(), 'nothing drawn in the video rectangle');
+        tick(); tick();
+        assert.ok(video.audioOnly, 'the stale / moving checks of every frame leave the sound alone');
+        assert.ok(keys().includes('PLAY_PAUSE'), 'Play / Pause stays usable for the sound');
+        press('PLAY_PAUSE'); assert.ok(video.paused && video.audioOnly, 'pause while driving');
+        press('PLAY_PAUSE'); assert.ok(!video.paused && video.audioOnly, 'and on again');
+        hooks.tab(0); assert.ok(video.audioOnly, 'another page keeps the sound');
+        press('ITEM_0'); assert.ok(video.audioOnly, 'no other video starts while driving');
+        hooks.tab(2);
+        parked(); tick();
+        assert.ok(video.audioOnly, 'parked: the picture does not come back by itself');
+        press('PLAY_PAUSE');
+        assert.ok(video.playing && !video.audioOnly, 'Play while parked brings the picture back');
+        await until(() => video.frames > 0, 5000, 'picture again');
+        settings.driveAudio = 'stop';
+        speed({speedVehicleCentreOfGravity:640});
+        assert.strictEqual(video.active, false, '"Stop playback" stops as before');
+        settings.driveAudio = undefined; settings.audio = 'off'; video.aplay = null;
+        parked();
+
         // YouTube without yt-dlp: a clear state instead of an endless "resolving"
         hooks.tab(1); parked(); press('ITEM_0');
         if (!video.resolver) { assert.strictEqual(video.active, false); assert.ok(/yt-dlp/.test(video.error)); }
