@@ -70,12 +70,12 @@ Version numbers below are those in the **main** store catalog. **Stable** is the
 | [**Custom Cluster**](apps/custom_cluster/README.md) | **0.8.1** | Experimental | Alternative KOMBI layouts including Live Cockpit and 6WB, ambient-light and drive-mode colours, live preview, smooth gauges and optional map window or full black backdrop. Manual tests require P; optional automatic driving mode remains unverified on the vehicle. Stale speed/RPM data or display loss releases owned layers; the start-up intro remains disabled after a reported KOMBI restart. Central Check Control pop-up visibility is unverified; use only while safely parked. |
 | [**Cluster Lyrics**](apps/cluster_lyrics/README.md) | **0.1.5** | Stable | Spotify lyrics on the iDrive screen, optionally in the cluster map region, including an overlay mode with Waze visible. The app supports background startup; display and lyric availability depend on Spotify data and network access. |
 
-### Entertainment (parked only)
+### Entertainment
 
 | App | Version | Status | What it does |
 | --- | --- | --- | --- |
 | [**GameStation**](apps/mgu_gamestation/README.md) | **0.16.1** | Stable | Offline retro emulators with optional passenger play with a console overview (console pictures, freely arranged order), GPU fullscreen incl. absolute whole-screen mode, direct native video with fallback, game audio on the car speakers (CarLifeMedia route, as Moonride) or a paired phone, native NES/SNES/Game Boy/Mega Drive, experimental PlayStation, Nintendo DS (melonDS) and Nintendo 64 (software), box art, optional cluster/HUD mirror, iDrive or phone controls including phone-paired Bluetooth gamepads. Individual cores, performance and audio routes may still need vehicle validation. |
-| [**Video Hub**](apps/mgu_video_hub/README.md) | **0.4.1** | Experimental | Local videos and YouTube links with Store-installed FFmpeg and yt-dlp (integrated QuickJS-ng), sound on the car speakers (CarLifeMedia via `mgu-gamestation-audio`), optionally mirrored to the instrument cluster and HUD while parked (needs cluster-render); web video needs internet. |
+| [**Video Hub**](apps/mgu_video_hub/README.md) | **0.4.2** | Experimental | Local videos and YouTube links with Store-installed FFmpeg and yt-dlp (integrated QuickJS-ng), sound on the car speakers (CarLifeMedia via `mgu-gamestation-audio`), optional playback on the central display while driving, optionally mirrored to the instrument cluster and HUD while parked (needs cluster-render); web video needs internet. |
 
 ### Sound
 

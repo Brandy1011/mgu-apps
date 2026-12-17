@@ -15,6 +15,7 @@ const KIT = path.join(__dirname, '..', 'kit', 'runtime');
 const { Recorder } = require(path.join(KIT, 'record'));
 const { THEMES } = require(path.join(KIT, 'themes'));
 const bridge = require(path.join(APP, 'video_bridge'));
+const { ScreenMirror } = require(path.join(APP, 'screen_mirror'));
 const { PORT } = require(path.join(APP, 'companion'));
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -37,8 +38,18 @@ async function run() {
     let spec = null, video = null;
     const Original = bridge.VideoBridge;
     bridge.VideoBridge = class extends Original { constructor(log, opts) { super(log, opts); video = this; } };
+    let mirror;
     const load = Module._load;
     Module._load = function (request, parent) {
+        if (parent && parent.filename === path.join(APP, 'main.js') && request === './screen_mirror') {
+            return {ScreenMirror: class extends ScreenMirror {
+                constructor(opts) {
+                    super(opts);
+                    mirror = this;
+                }
+                _connect() {}
+            }};
+        }
         if (parent && path.dirname(parent.filename) === APP && request.indexOf('./kit/') === 0) {
             if (request === './kit/mgu') return {run(s) { spec = s; }};
             return load.call(this, path.join(KIT, request.slice(6)), parent);
@@ -119,6 +130,32 @@ async function run() {
         Date.now = realNow;
         assert.strictEqual(video.active, false, 'no fresh speed value for 5 s: stopped');
 
+        // Opt-in: central display playback may continue or start with fresh moving speed.
+        settings.drivingPlayback = 'on';
+        settings.mirror = 'both';
+        parked(); clicks.BTN_ACTION();
+        tick();
+        assert.ok(mirror.active, 'parked playback can mirror to the cluster and HUD');
+        speed({speedVehicleCentreOfGravity:640});
+        assert.ok(playing(), 'driving playback continues on moving off');
+        assert.strictEqual(mirror.active, false, 'moving off immediately drops mirrors');
+        tick();
+        assert.strictEqual(mirror.active, false, 'mirrors remain off while moving');
+        clicks.BTN_ACTION(); clicks.BTN_ACTION();
+        assert.ok(playing(), 'driving playback can be resumed while moving');
+        settings.drivingPlayback = 'off';
+        tick();
+        assert.strictEqual(video.active, false, 'turning off the setting while moving stops playback');
+        settings.drivingPlayback = 'on';
+        clicks.BTN_ACTION();
+        assert.ok(playing(), 'driving playback can start while moving');
+        Date.now = () => realNow() + 6000;
+        tick();
+        Date.now = realNow;
+        assert.strictEqual(video.active, false, 'opt-in still requires fresh speed data');
+        settings.drivingPlayback = 'off';
+        settings.mirror = 'off';
+
         // hidden screen, lost focus, leaving the player page
         parked(); clicks.BTN_ACTION(); assert.ok(playing());
         visible = false; hooks.visible('MAIN', false); visible = true;
@@ -171,7 +208,7 @@ async function run() {
         const rm = d => { fs.readdirSync(d).forEach(n => { const f = path.join(d, n); if (fs.lstatSync(f).isDirectory()) rm(f); else fs.unlinkSync(f); }); fs.rmdirSync(d); };
         rm(dir);
     }
-    console.log('Video Hub app test passed: pages, bar buttons, parked-only playback and every stop condition (port ' + PORT + ')');
+    console.log('Video Hub app test passed: pages, bar buttons, playback settings and stop conditions (port ' + PORT + ')');
     // the uplink poller and the phone server keep timers; the test is done
     setTimeout(() => process.exit(process.exitCode || 0), 50);
 }

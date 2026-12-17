@@ -1,7 +1,17 @@
-# MGU Video Hub 0.4.1 (experimental)
+# MGU Video Hub 0.4.2 (experimental)
 
 An independent BMW iDrive 7 / MGU video app in `NamelsMissing/mgu-apps`.
 UI language: English. It never writes to vehicle control units.
+
+## What changed in 0.4.2
+
+The app icon uses a smaller play symbol within the existing tile.
+
+**Settings > Central display playback while driving** is off by default. When
+enabled, the central display can continue playback with a fresh vehicle-speed
+signal while the car is moving. The instrument cluster and head-up display
+still require the car to be stationary. If the speed signal goes stale,
+playback stops on all displays.
 
 ## What changed in 0.4.1
 
@@ -12,7 +22,7 @@ UI language: English. It never writes to vehicle control units.
   app's and the lyrics' layers are suspended (kept, not drawn); nothing is hidden before its first
   frame. Stop, moving off, leaving the Player or closing Video Hub drops it, and the map or the
   lyrics come back by themselves, as they were. Only cluster-render's `alert` class stays above.
-- Playback stays parked only. Video on the central display, cluster or HUD while driving is
+- In version 0.4.1, playback was parked only. Video on the central display, cluster or HUD while driving is
   not offered.
 - Not yet run on a car: the handover with Waze on Cluster and Cluster Lyrics.
 
