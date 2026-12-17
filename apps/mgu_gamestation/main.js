@@ -24,6 +24,7 @@ const {IDrivePad, padsForMode} = require('./idrive_pad');
 const {makeUi, PAGE, PAGE_SIZE, PLATFORMS, IMAGE, W, H} = require('./ui');
 const consoleOrder = require('./console_order');
 const consoleArt = require('./console_art');
+const {consolePixels} = require('./console_pixels');
 
 const NOTICE_MS = {info: 5000, warn: 8000, error: 10000};
 const MODE_ORDER = ['phones', 'phone', 'idrive', 'hybrid'];
@@ -35,7 +36,7 @@ const MSG_VIDEO = 13, MSG_DROP_VIDEO = 14;
 // Box art (0.10.0): PNG files the renderer decodes itself (X_PNG), in 40 picture ids reused oldest first.
 const X_PNG = 0x4d520007, COVER_FIRST = 120, COVER_SLOTS = 40, COVER_MAX = 256, COVER_UPLOADS_PER_TICK = 2;
 // Console pictures on the overview (0.15.0): one fixed picture id per console, after the covers.
-const CONSOLE_FIRST = COVER_FIRST + COVER_SLOTS, CONSOLE_MAX = 320;
+const CONSOLE_FIRST = COVER_FIRST + COVER_SLOTS;
 const {Covers} = require('./covers');
 const {ScreenMirror} = require('./screen_mirror');
 const mirrorFrames = require('./mirror_frames');
@@ -242,25 +243,23 @@ mgu.run({
             coverPics.set(key, pic);
             return pic;
         }
-        /** {id, w, h} of a console's picture (console_art.js) shown by the renderer, or null. */
         function consolePicture(kind) {
-            const art = consoleArt.art[kind], client = gpu(), index = PLATFORMS.findIndex(p => p.id === kind);
-            if (!art || index < 0 || !client || !client.ready || !client.native || !client.info || !client.info.png ||
-                typeof client._write !== 'function' || !gpuActive()) return null;
-            const known = consolePics.get(kind);
-            if (known && known.info === client.info) return known;
-            if (consoleUploads >= COVER_UPLOADS_PER_TICK) return null;      // own budget: box art is not held back
-            const png = Buffer.from(art.png, 'base64'), id = CONSOLE_FIRST + index;
-            const pad = (4 - (png.length & 3)) & 3, b = Buffer.alloc(16 + png.length + pad);
-            b.writeUInt32LE(X_PNG, 0); b.writeUInt32LE(8 + png.length + pad, 4);
-            b.writeUInt32LE(id, 8); b.writeUInt32LE(CONSOLE_MAX, 12);
-            png.copy(b, 16);
-            if (!client._write(b)) return null;
+            const art = consoleArt.art[kind], index = PLATFORMS.findIndex(p => p.id === kind);
+            if (!art || index < 0 || (gpuActive() && gpu().imageUnavailable())) return null;
+            if (consolePics.has(kind)) return consolePics.get(kind);
+            if (consoleUploads >= COVER_UPLOADS_PER_TICK) return null;
+            const id = CONSOLE_FIRST + index;
             consoleUploads++;
-            const scale = Math.min(1, CONSOLE_MAX / Math.max(art.w, art.h));
-            const pic = {id, w: Math.max(1, Math.round(art.w * scale)), h: Math.max(1, Math.round(art.h * scale)), info: client.info};
-            consolePics.set(kind, pic);
-            return pic;
+            try {
+                setImage(id, art.w, art.h, consolePixels(art));
+                const pic = {id, w: art.w, h: art.h, pixmap: true};
+                consolePics.set(kind, pic);
+                return pic;
+            } catch (e) {
+                log.warn('[GameStation] console picture ' + kind + ': ' + e.message);
+                consolePics.set(kind, null);
+                return null;
+            }
         }
         /** Ask for box art of the games on screen (car online; the phone can also send them). */
         function askCovers(items) {
@@ -930,7 +929,7 @@ mgu.run({
                     state: session.paused ? 'PAUSED' : 'RUNNING'} : last ? Object.assign({}, last, {state: 'LAST PLAYED'}) : null;
                 if (back && byId[back.kind]) {
                     m.resume = Object.assign(back, {console: byId[back.kind].short, tag: byId[back.kind].tag,
-                        cover: coverFor(back.kind, back.name)});
+                        cover: coverFor(back.kind, back.name) || consolePicture(back.kind)});
                     asked.push({kind: back.kind, name: back.name});
                 }
                 askCovers(asked);

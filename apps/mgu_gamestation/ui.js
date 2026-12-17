@@ -26,9 +26,11 @@ function videoOp(cv, id, x, y, w, h, op) {
 }
 // mgu-render/1 op 18 (x y w h r id): a box-art picture the renderer decoded from PNG, aspect kept here.
 function coverOp(cv, cover, x, y, w, h) {
-    if (typeof cv._grow !== 'function') return false;
     const s = Math.min(w / cover.w, h / cover.h), cw = cover.w * s, ch = cover.h * s;
-    videoOp(cv, cover.id, x + (w - cw) / 2, y + (h - ch) / 2, cw, ch, 18);
+    const px = x + (w - cw) / 2, py = y + (h - ch) / 2;
+    if (cover.pixmap) cv.image(cover.id, px, py, cw, ch);
+    else if (typeof cv._grow === 'function') videoOp(cv, cover.id, px, py, cw, ch, 18);
+    else return false;
     return true;
 }
 // The game picture: between the two side panels, full page height.

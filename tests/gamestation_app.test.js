@@ -824,13 +824,16 @@ async function testApp() {
                 hooks.tab(PAGE.GAMES);
                 tick(); tick();
                 const isPng = b => b.readUInt32LE(0) === 0x4d520007, isCover = b => isPng(b) && b.readUInt32LE(8) < 160;
-                const consoles = writes.filter(b => isPng(b) && b.readUInt32LE(8) >= 160);
                 const arts = Object.keys(require(path.join(APP, 'console_art')).art);
-                assert.ok(arts.length > 0, 'console pictures bundled');
-                const sent = consoles.map(b => b.readUInt32LE(8)), artIds = arts.map(k => 160 + PLATFORMS.findIndex(p => p.id === k));
-                assert.strictEqual(new Set(sent).size, sent.length, 'each console picture sent once');
-                assert.ok(sent.length >= Math.min(artIds.length, 8) && sent.every(id => artIds.indexOf(id) >= 0),
-                    'the pictures of the cards on screen are sent');
+                const artIds = arts.map(k => 160 + PLATFORMS.findIndex(p => p.id === k));
+                ctx.display.gpu.info.png = false;
+                tick(); tick();
+                const pictured = Array.from(frame.images).filter(id => id >= 160);
+                assert.ok(pictured.length >= Math.min(artIds.length, 8) && pictured.every(id => artIds.includes(id)),
+                    'console cards use recorder pixmaps even without renderer PNG capability');
+                assert.ok(!writes.some(b => isPng(b) && b.readUInt32LE(8) >= 160));
+                ctx.display.gpu.info.png = true;
+                tick();
                 const pngs = writes.filter(isCover);
                 assert.strictEqual(pngs.length, 1, 'cover sent once');
                 assert.strictEqual(pngs[0].readUInt32LE(8), 120);
