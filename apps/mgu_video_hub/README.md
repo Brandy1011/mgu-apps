@@ -83,7 +83,7 @@ Fixes for [issue #24](https://github.com/NamelsMissing/mgu-apps/issues/24) (G31,
 - **Sound on the car speakers:** new *Audio output: Car speakers (recommended)*. Like
   GameStation 0.14.0, Video Hub borrows the CarLifeMedia source (unused outside China): it is
   marked available while a video plays, connected to the front speakers, and the PCM goes
-  through the Store tool `mgu-gamestation-audio` 0.3.0 (now required by Video Hub, installed with
+  through the Store tool `mgu-gamestation-audio` 0.3.0 (0.3.1 since Video Hub 0.4.3: the helper starts on the car) (now required by Video Hub, installed with
   it). The connection is released when playback stops. *ALSA* needs an `aplay` that no stock
   MGU has; with ALSA chosen and no `aplay`, Video Hub now plays on the car speakers instead.
 - **Connection: the chips do something.** A row that is not ready (*Fix* / *Wait*) answers a
