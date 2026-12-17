@@ -75,7 +75,7 @@ Version numbers below are those in the **main** store catalog. **Stable** is the
 | App | Version | Status | What it does |
 | --- | --- | --- | --- |
 | [**GameStation**](apps/mgu_gamestation/README.md) | **0.16.3** | Stable | Offline retro emulators with optional passenger play with a console overview (console pictures, freely arranged order), GPU fullscreen incl. absolute whole-screen mode, direct native video with fallback, game audio on the car speakers (CarLifeMedia route, as Moonride) or a paired phone, native NES/SNES/Game Boy/Mega Drive, experimental PlayStation, Nintendo DS (melonDS) and Nintendo 64 (software), box art, optional cluster/HUD mirror, iDrive or phone controls including phone-paired Bluetooth gamepads. Individual cores, performance and audio routes may still need vehicle validation. |
-| [**Video Hub**](apps/mgu_video_hub/README.md) | **0.4.3** | Experimental | Local videos and YouTube links with Store-installed FFmpeg and yt-dlp (integrated QuickJS-ng), sound on the car speakers (CarLifeMedia via `mgu-gamestation-audio`), sound only while driving (picture off), optional playback on the central display while driving, optionally mirrored to the instrument cluster and HUD while parked (needs cluster-render); web video needs internet. |
+| [**Video Hub**](apps/mgu_video_hub/README.md) | **0.4.4** | Experimental | Local videos and YouTube links with Store-installed FFmpeg and yt-dlp (integrated QuickJS-ng), sound on the car speakers (CarLifeMedia via `mgu-gamestation-audio`), sound only while driving (picture off), optional playback on the central display while driving, optionally mirrored to the instrument cluster and HUD while parked (needs cluster-render); web video needs internet. |
 
 ### Sound
 
@@ -115,7 +115,7 @@ The same [store catalog](mgu-repo.json) lists **14 apps** and **12 native helper
 | `mgu-sound-net` | **0.1.0** | Active Sound phone link |
 | `mgu-sound-pcm` | **0.1.1** | Active Sound head-unit output |
 | `mgu-video-ffmpeg` | **1.0.0** | Video Hub decoder (static FFmpeg 7.1.6) |
-| `mgu-video-ytdlp` | **1.1.0** | Video Hub YouTube: yt-dlp 2026.12.06 with QuickJS-ng (needs `mgu-python`; uses Node.js 22 when installed) |
+| `mgu-video-ytdlp` | **1.1.1** | Video Hub YouTube: yt-dlp 2026.12.06 with QuickJS-ng and its own CA bundle (certifi 2026.11.20) (needs `mgu-python`; uses Node.js 22 when installed) |
 | `mgu-video-net` | **0.1.0** | Video Hub phone import |
 
 App and tool version numbers are maintained in `apps/*/app.json` and `native/*/component.json`, respectively; `mgu-repo.json` must match those files. Do not raise version numbers just to refresh documentation. A Store install or update also depends on the actual SDK, network access and vehicle setup.

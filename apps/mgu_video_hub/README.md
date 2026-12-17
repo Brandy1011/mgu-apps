@@ -1,7 +1,19 @@
-# MGU Video Hub 0.4.3 (experimental)
+# MGU Video Hub 0.4.4 (experimental)
 
 An independent BMW iDrive 7 / MGU video app in `NamelsMissing/mgu-apps`.
 UI language: English. It never writes to vehicle control units.
+
+## What changed in 0.4.4
+
+- **YouTube works on the car again** (checked with the car's log): every lookup failed with
+  `CERTIFICATE_VERIFY_FAILED - unable to get local issuer certificate`. The MGU has no public CA
+  certificates (only BMW's own in `/etc/ssl/certs`) and the Store's Python brings none, so yt-dlp
+  could not check YouTube's HTTPS certificate. The tool **`mgu-video-ytdlp` 1.1.1** brings the
+  Mozilla CA bundle (certifi 2026.11.20) and uses it; Video Hub requires 1.1.1, so updating Video
+  Hub in the Store installs it. The Player now says what to do instead of yt-dlp's cut-off line.
+- **App icon at the HMI's size:** 140 x 140 px like every other app tile (0.4.2's refined icon
+  was 256 x 256, so it was drawn too large in the installed-apps list). Same picture, scaled.
+- *Central display playback while driving* (0.4.2) is unchanged.
 
 ## What changed in 0.4.3
 

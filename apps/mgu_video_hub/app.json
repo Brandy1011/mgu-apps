@@ -2,7 +2,7 @@
   "id": "mgu_video_hub",
   "title": "MGU Video Hub",
   "description": "Play local videos and YouTube links, with optional central display playback while driving and parked mirroring to the instrument cluster and head-up display. Extra playback tools may be required.",
-  "version": "0.4.3",
+  "version": "0.4.4",
   "mguInternet": true,
   "vendor": "G21 Offline Lab",
   "loggingId": "OVH1",

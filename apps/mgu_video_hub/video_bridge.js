@@ -70,6 +70,16 @@ function parseResolver(stdout) {
     const title = at > 0 ? lines[at - 1].replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 120) : '';
     return {url:urls[0], title, duration:parseClock(lines[at + 1])};
 }
+/** yt-dlp's message, as a line the Player can show (the whole one stays in the log). */
+function youtubeError(message) {
+    const m = String(message || '');
+    if (/CERTIFICATE_VERIFY_FAILED|certificate verify failed/i.test(m))
+        return 'No CA certificates for HTTPS: update "Video Hub YouTube (yt-dlp)" in the MGU Store (1.1.1+)';
+    if (/Sign in to confirm|not a bot/i.test(m)) return 'YouTube asks to sign in for this video (bot check)';
+    if (/Video unavailable|Private video|removed/i.test(m)) return 'This YouTube video is not available';
+    if (/timed out|Unable to download|Connection|proxy|Tunnel/i.test(m)) return 'YouTube not reachable: check Internet on Connection';
+    return m.replace(/^ERROR:\s*(\[youtube\]\s*[\w-]+:\s*)?/, '').slice(0, 180);
+}
 function resolveYoutube(id, resolver, callback, proxyUrl) {
     let done = false, timer = null, p = null;
     function finish(error, value) {
@@ -306,8 +316,8 @@ class VideoBridge {
             if (gen !== this.generation) return;
             this.resolving = null;
             if (err) {
-                this.status = 'YouTube unavailable'; this.error = err.message;
-                this.event('ERROR', 'youtube.resolve_failed', this.error);
+                this.status = 'YouTube unavailable'; this.error = youtubeError(err.message);
+                this.event('ERROR', 'youtube.resolve_failed', err.message);
                 return;
             }
             this.resolved = {id:source.id, url:found.url, title:found.title, duration:found.duration, at:Date.now()};
@@ -530,5 +540,5 @@ class VideoBridge {
     }
     dispose() { this.stop(); }
 }
-module.exports = { VideoBridge, executable, frameHeader, rendererRegister, videoOp, resolveYoutube,
+module.exports = { VideoBridge, youtubeError, executable, frameHeader, rendererRegister, videoOp, resolveYoutube,
     parseResolver, parseClock, probeDuration, sweepStale, FPS, HEADER, SLOTS, ID, MAGIC, QUEUE_FRAMES };

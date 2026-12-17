@@ -19,4 +19,7 @@ elif [ -x "$QJS" ]; then
 else
     echo "WARNING: no JavaScript runtime (Node.js 22 or qjs): most YouTube videos will not play" >&2
 fi
+# The MGU has no public CA certificates (only BMW's own in /etc/ssl/certs) and mgu-python brings none, so every
+# HTTPS check failed (CERTIFICATE_VERIFY_FAILED). The Mozilla bundle from certifi comes with this tool.
+if [ -z "${SSL_CERT_FILE:-}" ] && [ -f "$here/cacert.pem" ]; then SSL_CERT_FILE=$here/cacert.pem; export SSL_CERT_FILE; fi
 exec "$PY" -I "$here/ytdlp.pyz" --ignore-config --no-cache-dir "$@"
