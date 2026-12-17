@@ -1,7 +1,7 @@
 {
   "id": "mgu-gamestation-retro",
   "kind": "tool",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "title": "GameStation Retro Cores",
   "description": "On-demand emulator worker for GameStation on x86-64 iDrive 7",
   "mguHmi": [

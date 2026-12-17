@@ -9,3 +9,4 @@ $(OUTPUT): pcm_output.c
 dist:
 	zig cc -target x86_64-linux-gnu.2.17 -std=c99 -O2 -Wall -Wextra -Werror -s \
 		-o mgu-gamestation-audio pcm_output.c -ldl
+	python3 ../../tools/set_elf_interpreter.py mgu-gamestation-audio

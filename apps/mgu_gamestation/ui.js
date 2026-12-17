@@ -26,9 +26,11 @@ function videoOp(cv, id, x, y, w, h, op) {
 }
 // mgu-render/1 op 18 (x y w h r id): a box-art picture the renderer decoded from PNG, aspect kept here.
 function coverOp(cv, cover, x, y, w, h) {
-    if (typeof cv._grow !== 'function') return false;
     const s = Math.min(w / cover.w, h / cover.h), cw = cover.w * s, ch = cover.h * s;
-    videoOp(cv, cover.id, x + (w - cw) / 2, y + (h - ch) / 2, cw, ch, 18);
+    const px = x + (w - cw) / 2, py = y + (h - ch) / 2;
+    if (cover.pixmap) cv.image(cover.id, px, py, cw, ch);
+    else if (typeof cv._grow === 'function') videoOp(cv, cover.id, px, py, cw, ch, 18);
+    else return false;
     return true;
 }
 // The game picture: between the two side panels, full page height.
@@ -186,14 +188,23 @@ function makeUi(G, colors) {
         const pages = Math.max(1, Math.ceil(m.consoles.length / HOME_SIZE)), page = Math.min(pages - 1, m.homePage || 0);
         m.consoles.slice(page * HOME_SIZE, page * HOME_SIZE + HOME_SIZE).forEach((c, k) => {
             const x = gx + (k % HOME_COLS) * (cw + gap), y = y0 + Math.floor(k / HOME_COLS) * (ch + gap);
-            const look = LOOK[c.id] || [S, ''], col = look[0], empty = !c.count;
-            cv.roundRect(x, y, cw, ch, 14, withAlpha(col, empty ? 0.32 : 0.62));
+            const look = LOOK[c.id] || [S, ''], col = look[0], empty = !c.count, picked = m.arranging && m.arrangeSel === c.id;
+            cv.roundRect(x, y, cw, ch, 14, withAlpha(col, empty ? 0.22 : 0.42));
             cv.roundRect(x, y, cw, 6, 3, withAlpha('#ffffff', empty ? 0.08 : 0.18));
             if (c.playing) cv.strokeRoundRect(x, y, cw, ch, 14, 3, t.warn || S);
+            if (picked) cv.strokeRoundRect(x - 3, y - 3, cw + 6, ch + 6, 16, 4, S);
             label(cv, c.short, x + 14, y + 30, 19, t.text, cw - 28, {font: 'bold'});
             label(cv, look[1], x + 14, y + 50, 13, withAlpha('#ffffff', 0.7), cw - 28);
-            // Up to three covers, fanned to the right.
-            const covers = c.covers.filter(Boolean), th = Math.min(84, ch - 96), tw = Math.round(th * 0.75);
+            // The console itself (a cut-out photo on the card), between the name and the count.
+            const ax = x + 10, ay = y + 58, aw = cw - 20, ah = ch - 58 - 40;
+            if (c.art && ah > 20) coverOp(cv, c.art, ax, ay, aw, ah);
+            if (m.arranging) {
+                const n = m.consoles.indexOf(c) + 1;
+                cv.circle(x + cw - 22, y + 24, 15, picked ? S : withAlpha('#000000', 0.45));
+                cv.text(String(n), x + cw - 22, y + 30, 15, picked ? inkOn(S) : t.text, {align: 'center', font: 'bold', literal: true});
+            }
+            // Up to three covers, fanned to the right (small: the console picture is the card's subject).
+            const covers = m.arranging ? [] : c.covers.filter(Boolean), th = Math.min(c.art ? 48 : 84, ch - 96), tw = Math.round(th * 0.75);
             covers.slice(0, 3).reverse().forEach((pic, i, all) => {
                 const n = all.length - 1 - i;
                 coverOp(cv, pic, x + cw - 14 - tw - n * (tw * 0.45), y + ch - 16 - th - n * 3, tw, th);
@@ -210,13 +221,25 @@ function makeUi(G, colors) {
             }
             cv.target(x, y, cw, ch, () => a.platform(c.index), 'PLATFORM_' + c.index, 14);
         });
-        const total = m.consoles.reduce((n, c) => n + c.count, 0);
-        footer(cv, t, m, !m.allowed ? m.lockHint : total + (total === 1 ? ' game' : ' games') + ' on ' +
-            m.consoles.filter(c => c.count).length + ' consoles' + (pages > 1 ? '  ·  page ' + (page + 1) + ' of ' + pages : ''), [
+        const total = m.consoles.reduce((n, c) => n + c.count, 0), paging = [
             pages > 1 && {text: 'Previous', w: 170, key: 'HOME_PREV', run: () => a.homeTurn(-1), off: page === 0},
-            pages > 1 && {text: 'Next', w: 130, key: 'HOME_NEXT', run: () => a.homeTurn(1), off: page >= pages - 1},
+            pages > 1 && {text: 'Next', w: 130, key: 'HOME_NEXT', run: () => a.homeTurn(1), off: page >= pages - 1}];
+        if (m.arranging) {
+            const at = m.arrangeSel ? m.consoles.findIndex(c => c.id === m.arrangeSel) : -1;
+            footer(cv, t, m, at < 0 ? 'Tap a console, then move it.' : 'Position ' + (at + 1) + ' of ' + m.consoles.length, [
+                {text: 'Earlier', w: 150, key: 'ARRANGE_EARLIER', run: () => a.arrangeMove(-1), off: at <= 0},
+                {text: 'Later', w: 130, key: 'ARRANGE_LATER', run: () => a.arrangeMove(1), off: at < 0 || at >= m.consoles.length - 1},
+            ].concat(paging, [
+                m.customOrder && {text: 'Reset', w: 125, key: 'ARRANGE_RESET', run: a.arrangeReset},
+                {text: 'Done', w: 120, key: 'ARRANGE_DONE', run: a.arrange, primary: true},
+            ]));
+            return;
+        }
+        footer(cv, t, m, !m.allowed ? m.lockHint : total + (total === 1 ? ' game' : ' games') + ' on ' +
+            m.consoles.filter(c => c.count).length + ' consoles' + (pages > 1 ? '  ·  page ' + (page + 1) + ' of ' + pages : ''), paging.concat([
+            a.arrange && {text: 'Arrange', w: 150, key: 'ARRANGE', run: a.arrange},
             a.refresh && {text: 'Refresh', w: 125, key: 'REFRESH', run: a.refresh},
-        ]);
+        ]));
     }
     function drawGames(cv, t, m, a) {
         if (m.home) return drawHome(cv, t, m, a);
@@ -465,17 +488,18 @@ function makeUi(G, colors) {
         }
         footer(cv, t, m, 'Copy or download the log from the paired phone.', [
             d.states && {text: 'Slot ' + d.slot, w: 120, key: 'STATE_SLOT', run: a.nextSlot},
-            d.states && {text: 'Save', w: 110, key: 'STATE_SAVE', run: a.storeState, off: !m.allowed},
-            d.states && {text: 'Load', w: 110, key: 'STATE_LOAD', run: a.loadState, off: !m.allowed},
-            a.gpuTest && {text: d.gpuTest ? 'Stop GPU test' : 'Test GPU Image', w: 195, key: 'GPU_TEST', run: a.gpuTest, off: !m.allowed},
+            d.states && {text: 'Save', w: 110, key: 'STATE_SAVE', run: a.storeState, off: m.parked === false || !m.allowed},
+            d.states && {text: 'Load', w: 110, key: 'STATE_LOAD', run: a.loadState, off: m.parked === false || !m.allowed},
+            a.gpuTest && {text: d.gpuTest ? 'Stop GPU test' : 'Test GPU Image', w: 195, key: 'GPU_TEST', run: a.gpuTest, off: m.parked === false || !m.allowed},
             a.audioDiagnostics && {text: d.audioPage ? 'Performance' : 'Audio diagnostics', w: 205, key: 'AUDIO_DIAG', run: a.audioDiagnostics},
-            {text: d.tone ? 'Stop speaker test' : 'Test Speaker', w: 195, key: 'TONE', run: a.tone, off: !m.allowed},
+            {text: d.tone ? 'Stop speaker test' : 'Test Speaker', w: 195, key: 'TONE', run: a.tone, off: m.parked === false || !m.allowed},
         ]);
     }
 
     function draw(cv, t, m, a) {
         cv.clear(t.bg);
-        const badge = m.allowed ? {text: 'PARKED', color: t.ok || t.accent} :
+        const badge = m.allowed ? (m.lock === 'moving' ? {text: 'PASSENGER PLAY', color: t.warn} :
+            {text: 'PARKED', color: t.ok || t.accent}) :
             {text: m.lock === 'moving' ? 'MOVING' : 'NO SPEED SIGNAL', color: t.crit};
         const badges = [m.game && m.page !== PAGE.PLAY ? {text: m.game.paused ? 'GAME PAUSED' : 'GAME RUNNING', color: t.accent2 || t.accent} : null, badge];
         const immersive = m.page === PAGE.PLAY && m.game && (m.game.displayMode === 'immersive' || m.game.displayMode === 'absolute') &&

@@ -1,4 +1,6 @@
-# GameStation PCM Output 0.3.0
+# GameStation PCM Output 0.3.1
+
+0.3.1 fixes the missing sound: the MGU has its dynamic loader only at `/lib/ld-linux-x86-64.so.2` (there is no `/lib64`), but the helper binary asked for `/lib64/ld-linux-x86-64.so.2`, so on the car it never started (`not found`, spawn `ENOENT`). The interpreter path is now set to the MGU's loader with `tools/set_elf_interpreter.py` (21 bytes of the program header; the code is unchanged), and the build does the same. To run it on an ordinary Linux host for tests, provide the same path, e.g. `ln -s /lib64/ld-linux-x86-64.so.2 /lib/ld-linux-x86-64.so.2`. The service and the app needed no change.
 
 0.3.0: a service, `mgu-gamestation-audio.service` (`server.js`), runs as `nobody` with the SmartX group `mgu_alsa` and the app group 12202, like Moonride's streaming service. GameStation connects to `/run/mgu-gamestation-audio/pcm.sock` (0660) and sends one JSON line (`{"cmd":"play"|"probe","device":...}`), then raw PCM; the service starts the helper below for it and returns the helper's status lines, `{"stderr":...}` and `{"exit":code}`. It accepts only the CarLifeMedia and GameStationMedia SmartX endpoints. The helper now also accepts exactly `[plug:]smartx:CarLifeMedia_CF_48_STEREO` (GameStation routes that source with AudioManager itself); every other CarLife endpoint stays refused. The binary was rebuilt with Zig 0.14.1 (`make dist`, glibc 2.17); an unchanged source reproduced the 0.2.0 binary bit for bit.
 

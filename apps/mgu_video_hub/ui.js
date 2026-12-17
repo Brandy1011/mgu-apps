@@ -358,7 +358,8 @@ function makeUi(G, colors) {
         cv.clear(t.bg);
         // a faint light from the top, so the page is not one flat black
         cv.gradientRect(0, 0, W, 200, [[0, withAlpha(t.sel || t.accent, 0.06)], [1, withAlpha(t.sel || t.accent, 0)]]);
-        const badge = m.allowed ? {text:'PARKED', color:t.ok || t.accent} : {text:m.lock === 'moving' ? 'MOVING' : 'NO SPEED SIGNAL', color:t.crit};
+        const badge = m.lock === 'parked' ? {text:'PARKED', color:t.ok || t.accent} :
+            {text:m.lock === 'moving' ? 'MOVING' : 'NO SPEED SIGNAL', color:m.allowed ? t.accent : t.crit};
         G.frame(cv, t, TABS, Math.min(m.page, PAGE.CONNECTION), [badge]);
         if (m.page === PAGE.PLAYER) drawPlayer(cv, t, m, a);
         else if (m.page === PAGE.CONNECTION) drawConnection(cv, t, m, a);

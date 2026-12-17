@@ -70,12 +70,12 @@ Version numbers below are those in the **main** store catalog. **Stable** is the
 | [**Custom Cluster**](apps/custom_cluster/README.md) | **0.8.1** | Experimental | Alternative KOMBI layouts including Live Cockpit and 6WB, ambient-light and drive-mode colours, live preview, smooth gauges and optional map window or full black backdrop. Manual tests require P; optional automatic driving mode remains unverified on the vehicle. Stale speed/RPM data or display loss releases owned layers; the start-up intro remains disabled after a reported KOMBI restart. Central Check Control pop-up visibility is unverified; use only while safely parked. |
 | [**Cluster Lyrics**](apps/cluster_lyrics/README.md) | **0.1.5** | Stable | Spotify lyrics on the iDrive screen, optionally in the cluster map region, including an overlay mode with Waze visible. The app supports background startup; display and lyric availability depend on Spotify data and network access. |
 
-### Entertainment (parked only)
+### Entertainment
 
 | App | Version | Status | What it does |
 | --- | --- | --- | --- |
-| [**GameStation**](apps/mgu_gamestation/README.md) | **0.14.0** | Stable | Parked-only offline retro emulators with a console overview, GPU fullscreen incl. absolute whole-screen mode, direct native video with fallback, game audio on the car speakers (CarLifeMedia route, as Moonride) or a paired phone, native NES/SNES/Game Boy/Mega Drive, experimental PlayStation, Nintendo DS (melonDS) and Nintendo 64 (software), box art, optional cluster/HUD mirror, iDrive or phone controls including phone-paired Bluetooth gamepads. Individual cores, performance and audio routes may still need vehicle validation. |
-| [**Video Hub**](apps/mgu_video_hub/README.md) | **0.4.2** | Experimental | Local videos and YouTube links with Store-installed FFmpeg and yt-dlp (integrated QuickJS-ng), sound on the car speakers (CarLifeMedia via `mgu-gamestation-audio`), optionally mirrored to the instrument cluster and HUD while parked (needs cluster-render); web video needs internet. |
+| [**GameStation**](apps/mgu_gamestation/README.md) | **0.16.3** | Stable | Offline retro emulators with optional passenger play with a console overview (console pictures, freely arranged order), GPU fullscreen incl. absolute whole-screen mode, direct native video with fallback, game audio on the car speakers (CarLifeMedia route, as Moonride) or a paired phone, native NES/SNES/Game Boy/Mega Drive, experimental PlayStation, Nintendo DS (melonDS) and Nintendo 64 (software), box art, optional cluster/HUD mirror, iDrive or phone controls including phone-paired Bluetooth gamepads. Individual cores, performance and audio routes may still need vehicle validation. |
+| [**Video Hub**](apps/mgu_video_hub/README.md) | **0.4.3** | Experimental | Local videos and YouTube links with Store-installed FFmpeg and yt-dlp (integrated QuickJS-ng), sound on the car speakers (CarLifeMedia via `mgu-gamestation-audio`), sound only while driving (picture off), optional playback on the central display while driving, optionally mirrored to the instrument cluster and HUD while parked (needs cluster-render); web video needs internet. |
 
 ### Sound
 
@@ -107,13 +107,13 @@ The same [store catalog](mgu-repo.json) lists **14 apps** and **12 native helper
 | --- | --- | --- |
 | `mgu-equalizer-dsp` | **0.4.2** | Equalizer DSP, Video Hub, Active Sound (CarPlay mix) and Audio Diagnostics (beta) |
 | `mgu-game-net` | **0.1.0** | GameStation phone controllers |
-| `mgu-gamestation-audio` | **0.3.0** | GameStation and Video Hub PCM output service (nobody + `mgu_alsa`) into the car speakers' SmartX endpoint |
-| `mgu-gamestation-retro` | **0.5.0** | On-demand GameStation native cartridge and disc cores, including melonDS, ParaLLEl N64, Supafaust, Gambatte, BlastEm and direct video |
+| `mgu-gamestation-audio` | **0.3.1** | GameStation and Video Hub PCM output service (nobody + `mgu_alsa`) into the car speakers' SmartX endpoint |
+| `mgu-gamestation-retro` | **0.5.1** | On-demand GameStation native cartridge and disc cores, including melonDS, ParaLLEl N64, Supafaust, Gambatte, BlastEm and direct video |
 | `mgu-gif-net` | **0.1.0** | GIF Home phone management |
 | `mgu-light-net` | **0.1.0** | Light Show phone remote |
 | `mgu-phone-bridge` | **0.1.6** | Phone Terminal |
 | `mgu-sound-net` | **0.1.0** | Active Sound phone link |
-| `mgu-sound-pcm` | **0.1.0** | Active Sound head-unit output |
+| `mgu-sound-pcm` | **0.1.1** | Active Sound head-unit output |
 | `mgu-video-ffmpeg` | **1.0.0** | Video Hub decoder (static FFmpeg 7.1.6) |
 | `mgu-video-ytdlp` | **1.1.0** | Video Hub YouTube: yt-dlp 2026.12.06 with QuickJS-ng (needs `mgu-python`; uses Node.js 22 when installed) |
 | `mgu-video-net` | **0.1.0** | Video Hub phone import |
@@ -129,7 +129,10 @@ These apps are **not** in the main MGU Store catalog. Add the linked repository 
 | [**Blitzer Status**](https://github.com/NamelsMissing/mgu-apps-beta/tree/main/apps/blitzer_status) | [MGU Apps Beta](https://github.com/NamelsMissing/mgu-apps-beta) | Version **0.1.0**. Receives iPhone Shortcuts foreground open/close events and optionally shows the last report in the cluster map window. Its companion phone-port tool moved with it. This does **not** prove Blitzer.de's background mode is running. |
 | [**Audio Diagnostics**](https://github.com/NamelsMissing/mgu-apps-beta/tree/main/apps/mgu_audio_diagnostics) | [MGU Apps Beta](https://github.com/NamelsMissing/mgu-apps-beta) | Version **0.1.3**. Read-only CarPlay, AudioManager, SmartX, ALSA and PCM diagnostics; requires shared renderer, input gate and Equalizer PCM DSP. |
 | [**GameSnacks**](https://github.com/NamelsMissing/mgu-apps-beta/tree/main/apps/mgu_gamesnacks) | [MGU Apps Beta](https://github.com/NamelsMissing/mgu-apps-beta) | Version **0.2.0**. Parked-only mini-games and optional web mirror. |
-| [**Vehicle Data**](https://github.com/NamelsMissing/mgu-chatgpt-bridge/tree/main/apps/vehicle_data) | [BMW AI / MGU ChatGPT Bridge](https://github.com/NamelsMissing/mgu-chatgpt-bridge) | Vehicle mileage, service information and related BMW AI integration. |
+| [**MGU Analysis Bridge / BMW AI**](https://github.com/NamelsMissing/mgu-chatgpt-bridge/tree/main/apps/mgu_chatgpt_bridge) | [BMW AI Bridge](https://github.com/NamelsMissing/mgu-chatgpt-bridge) | iDrive 7 setup and status screen for Tailscale, QR pairing with the Pi, a head-unit system check, access to the Pi's mobile console, and direct MotorScope service-history pairing. Requires the [BMW AI Companion Agent](https://github.com/NamelsMissing/mgu-chatgpt-bridge/blob/main/native/mgu-ai-agent/component.json). |
+| [**Vehicle Data**](https://github.com/NamelsMissing/mgu-chatgpt-bridge/tree/main/apps/vehicle_data) | [BMW AI Bridge](https://github.com/NamelsMissing/mgu-chatgpt-bridge) | Autostarts on the MGU and reads mileage, CBS, service history, Check Control, tyre data, faults, DPF and trip telemetry. The Companion Agent sends those data to the [BMW AI Raspberry Pi server](https://github.com/NamelsMissing/mgu-chatgpt-bridge/blob/main/docs/PI-SERVER.md). |
+
+The BMW AI Pi dashboard runs on a separate Raspberry Pi. For dashboard pairing, install the [Tailscale background tool](https://github.com/IterioDev/car-apps) on the MGU. See the [complete BMW AI component and setup guide](https://github.com/NamelsMissing/mgu-chatgpt-bridge#mgu-apps-and-dependencies).
 
 For Blitzer Status, first update Custom Cluster to **0.6.11** or newer if you use it, then reinstall Blitzer Status from **beta** and replace the two iPhone Shortcut URLs with those shown by the app. Keep both repository sources in MGU Store for other apps and shared components.
 

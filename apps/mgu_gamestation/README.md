@@ -1,6 +1,29 @@
-# MGU GameStation 0.14.0
+# MGU GameStation 0.16.3
 
 GameStation runs retro games offline on BMW iDrive 7 with the MGU Node.js 8 OAP runtime. The BMW screen renders the games. The app-menu icon uses 98 × 81 visible artwork centred in its 140 × 140 transparent canvas. Phones provide controls and ROM management over the car's local Wi-Fi. Bring your own legally obtained ROMs.
+
+## Passenger play while moving
+
+Enable **Settings → Passenger play while moving (phone)** to let passengers continue playing on the centre display with a paired phone or a gamepad connected to that phone. The option defaults to off. While moving, the app temporarily switches iDrive gameplay to phone input and restores your controller setup once parked. The centre display and phone show the passenger-play status. Cluster and HUD mirroring, speaker and GPU tests, and manual save-state controls stay parked-only. A missing, invalid or stale speed signal pauses the game in either mode.
+
+## New in 0.16.3: sound on the car speakers really plays
+
+The car-speaker sound of 0.14.0 never started on the car: the native helpers were linked for `/lib64/ld-linux-x86-64.so.2`, but the MGU has its loader only at `/lib/ld-linux-x86-64.so.2`. The audio service ran, yet every start of the PCM helper failed with `spawn …/mgu-gamestation-audio ENOENT` (in the log as `audio: ALSA endpoint: spawn … ENOENT`). The same applied to the native emulator worker, so GameStation used its JavaScript cores where it has them. GameStation 0.16.3 requires the fixed Store tools **GameStation PCM Output 0.3.1** and **GameStation Retro Cores 0.5.1**; the app itself is unchanged apart from that.
+
+## New in 0.16.2
+
+Console photos use the same pixmap path as the emulator picture. A renderer with pixmap support can draw them without PNG decoding support. The last-played card shows the console photo when its game cover is unavailable. Downloaded or uploaded game covers still require renderer PNG support.
+
+## New in 0.16.1: all console pictures
+
+0.15.0 shipped with three photos; 0.16.1 adds the rest: every console now has its picture except CHIP-8 (no hardware) and Atari 7800 (no photo under a public-domain licence), which keep their plain cards.
+
+## New in 0.15.0: console pictures and your own order
+
+- Each card on the **Games** overview now shows the console itself: a cut-out photo on the card's colour, no background. The pictures are bundled (no download), sent to the renderer once like box art, and drawn by the renderer; CHIP-8, which has no hardware, keeps its plain card. Box art of the last games is now drawn small next to the count.
+- **Arrange** (footer of the overview) puts the cards in any order: tap a console, then move it with **Earlier** / **Later** (also with the iDrive knob); the number on each card is its place. **Next** / **Previous** turn the page while arranging, **Reset** goes back to the default order (consoles with games first), **Done** leaves. The order is kept in the app's data folder (`console-order.json`) and survives updates; consoles added later go to the end.
+- In 0.15.0, playing was parked-only.
+- Photos: Evan-Amos, public domain or CC0, via Wikimedia Commons (see `NOTICE` and the credits in `console_art.js`).
 
 ## New in 0.14.0: game sound on the car speakers
 

@@ -1,7 +1,7 @@
 'use strict';
 
 // Video Hub: wiring. What is drawn lives in ui.js, the decoder in video_bridge.js,
-// the phone page's server in companion.js, the parked-only gate in safety.js.
+// the phone page's server in companion.js, the vehicle speed check in safety.js.
 const path = require('path');
 const mgu = require('./kit/mgu');
 const G = require('./kit/gauges');
@@ -26,7 +26,7 @@ mgu.run({
     async start(ctx) {
         const log = ctx.log;
         const ui = makeUi(G, kitCanvas);
-        const diagnostics = new Diagnostics(ctx.dataDir, ctx.spec && ctx.spec.version || '0.4.2');
+        const diagnostics = new Diagnostics(ctx.dataDir, ctx.spec && ctx.spec.version || '0.4.3');
         const record = (level, event, detail) => diagnostics.add(level, event, detail);
         const guard = new ParkedGuard();
         const links = new LinkStore(ctx.dataDir);
@@ -96,7 +96,11 @@ mgu.run({
             return true;
         }
 
-        /* ---------------- safety: parked only, screen visible and in front ---------------- */
+        /* ---------------- playback: vehicle speed, screen visibility and focus ---------------- */
+        const playbackAllowed = () => guard.allowed() ||
+            (guard.fresh() && ctx.settings.get('drivingPlayback') === 'on');
+        const speedStatus = () => guard.allowed() ? 'Parked  ·  playback allowed' :
+            playbackAllowed() ? 'Moving  ·  central display only' : guard.hint();
         const busy = () => video.playing || !!video.resolving;
         /**
          * The picture must go (moving, no fresh speed, screen hidden, focus lost). With Settings > While driving:
@@ -124,8 +128,9 @@ mgu.run({
         }
         ctx.signals.watch('de.bmw.infotainment.vehicle.Vehicle2', '1', {
             statusCarSpeed2: v => {
-                if (guard.update(v && v.speedVehicleCentreOfGravity) && !guard.allowed())
-                    halt('Playback stopped: the car is moving.', 'safety.playback_stopped');
+                if (!guard.update(v && v.speedVehicleCentreOfGravity) || guard.allowed()) return;
+                mirror.setActive(false, 'vehicle moving');
+                if (!playbackAllowed()) halt('Playback stopped: the car is moving.', 'safety.playback_stopped');
             },
         }, log, {pollMs:2000}).then(s => {
             if (s && s.error) { log.warn('[VideoHub] speed: ' + s.error); record('WARN', 'vehicle.signal_error', s.error); }
@@ -171,7 +176,7 @@ mgu.run({
         }
         /** Why nothing can be played right now ('' when it can). */
         function blocked() {
-            if (!guard.allowed()) return {text:guard.hint(), event:'safety.playback_blocked', level:'WARN'};
+            if (!playbackAllowed()) return {text:guard.hint(), event:'safety.playback_blocked', level:'WARN'};
             if (!gpuReady()) return {text:'The video renderer is not available. See Connection.', event:'renderer.unavailable', level:'ERROR'};
             if (!video.ffmpeg) return {text:'ffmpeg is missing on the MGU. See Connection.', event:'decoder.missing', level:'ERROR'};
             return null;
@@ -194,9 +199,9 @@ mgu.run({
         }
         function toggle() {
             // sound only: pause / resume while driving; parked, Play brings the picture back where the sound is
-            if (video.audioOnly && (!guard.allowed() || !gpuReady())) { video.pause(); return; }
+            if (video.audioOnly && (!playbackAllowed() || !gpuReady())) { video.pause(); return; }
             if (video.audioOnly) { route.taken = false; begin(current, video.position); return; }
-            if (!guard.allowed()) {
+            if (!playbackAllowed()) {
                 if (current && !video.playing && audioMode() !== 'off' && ctx.settings.get('driveAudio') !== 'stop' && video.input && video.source === current) {
                     // stopped or paused earlier: Play while driving starts the sound only
                     if (video.startAudioOnly(video.position, audioMode())) { say('Sound only while driving.'); return; }
@@ -212,7 +217,7 @@ mgu.run({
             if (!current || !video.playing) return;
             const target = Math.max(0, video.position + delta);
             if (video.duration && target >= video.duration - 1) { say('That is past the end of the video.'); return; }
-            if (video.audioOnly && !guard.allowed()) { video.startAudioOnly(target, audioMode()); return; }
+            if (video.audioOnly && !playbackAllowed()) { video.startAudioOnly(target, audioMode()); return; }
             begin(current, target);
         }
         function open(next) {
@@ -316,8 +321,8 @@ mgu.run({
             const rows = [
                 {name:'Phone import', state:ready ? 'ok' : phone.error || network.error ? 'bad' : 'wait',
                     value:ready ? link.replace(/^http:\/\//, '').replace(/\/\?t=.*/, '') + '  ·  ready' : blocked},
-                {name:'Vehicle', state:guard.allowed() ? 'ok' : guard.state() === 'moving' ? 'bad' : 'wait',
-                    value:guard.allowed() ? 'Parked  ·  playback allowed' : guard.hint()},
+                {name:'Vehicle', state:playbackAllowed() ? 'ok' : guard.state() === 'moving' ? 'bad' : 'wait',
+                    value:speedStatus()},
                 {name:'Video renderer', state:gpuReady() ? 'ok' : 'bad',
                     value:gpuReady() ? 'Ready' : ctx.settings.get('renderer') === 'software' ? 'Off: Settings > Renderer is set to Software' : 'Not available (needs idrive7-renderd 2.1.6+)'},
                 {name:'ffmpeg', state:video.ffmpeg ? 'ok' : 'bad', value:video.ffmpeg || 'Missing: update Video Hub in the MGU Store (installs mgu-video-ffmpeg)'},
@@ -354,7 +359,7 @@ mgu.run({
         }
         function viewModel() {
             if (notice && Date.now() > notice.until) notice = null;
-            const m = {page, allowed:guard.allowed(), lock:guard.state(), lockHint:guard.hint(), notice,
+            const m = {page, allowed:playbackAllowed(), lock:guard.state(), lockHint:guard.hint(), notice,
                 currentId:current ? current.id : null};
             if (page === PAGE.LIBRARY || page === PAGE.YOUTUBE) {
                 m.list = listOf(page); m.list.total = entries(page).length;
@@ -364,7 +369,7 @@ mgu.run({
                 m.player = {title:current ? current.name : '', kind:current ? current.kind : '',
                     status:video.status, error:video.error, position:video.position, duration:video.duration,
                     playing:video.playing, paused:video.paused, ended:video.ended, busy:starting,
-                    soundOnly:!!video.audioOnly, showPicture:!!video.audioOnly && guard.allowed(),
+                    soundOnly:!!video.audioOnly, showPicture:!!video.audioOnly && playbackAllowed(),
                     nearEnd:!!(video.duration && video.position + 15 >= video.duration - 1),
                     picture:gpuReady() && !video.audioOnly && video.fd !== null && video.frames > 0, warning:video.warning,
                     screens:[{name:'CID', state:gpuReady() ? 'ok' : 'bad'}].concat(mirror.rows().filter(r => r.on)
@@ -382,7 +387,7 @@ mgu.run({
                 uplink:{state:uplink.status(), appLease:!!uplink.ownLease()},
                 phone:{serverListening:phone.listening, hasAddress:!!phone.currentHost(), firewallReady:!!network.ready,
                     firewallError:safeText(network.error || phone.error || '')},
-                vehicle:{speedState:guard.hint() || 'Parked and signal fresh', playbackAllowed:guard.allowed()},
+                vehicle:{speedState:speedStatus(), playbackAllowed:playbackAllowed()},
                 mirror:{mode:mirror.mode, active:mirror.active, connected:mirror.ready, targets:safeText(mirror.cr ? mirror.cr.targets : ''),
                     outputs:mirror.rows().map(r => ({name:r.key, state:r.state, value:safeText(r.value)}))},
                 player:{status:safeText(video.status), error:safeText(video.error), warning:safeText(video.warning), frames:video.frames,
@@ -399,8 +404,8 @@ mgu.run({
             if (changed('phoneAddress', !!phone.currentHost())) record('INFO', 'phone.address', phone.host ? 'Private address available' : 'No private address');
             const renderer = gpuReady();
             if (changed('renderer', renderer)) record(renderer ? 'INFO' : 'WARN', 'renderer.state', renderer ? 'READY' : 'NOT AVAILABLE');
-            const vehicle = guard.allowed() ? 'PARKED' : guard.hint();
-            if (changed('vehicle', vehicle)) record(guard.allowed() ? 'INFO' : 'WARN', 'vehicle.speed_state', vehicle);
+            const vehicle = speedStatus();
+            if (changed('vehicle', vehicle)) record(playbackAllowed() ? 'INFO' : 'WARN', 'vehicle.speed_state', vehicle);
         }
 
         /* ---------------- the HMI's bar, the header's tabs ---------------- */
@@ -431,12 +436,13 @@ mgu.run({
             // The phone server could not listen (port still held by an old instance): try again.
             if (!phone.http && now - lastPhoneRetry > 5000) startPhone();
             // Stale or missing speed must fail closed, even without another signal event.
-            if (!guard.allowed()) halt(guard.hint(), 'safety.signal_stale');
+            if (!playbackAllowed()) halt(guard.hint(),
+                guard.fresh() ? 'safety.playback_stopped' : 'safety.signal_stale');
             if (now - lastStatePoll > 3000) { lastStatePoll = now; logStates(); }
             if (now - lastScan > 15000 && page === PAGE.LIBRARY) rescan();
             // Cluster / HUD: only while a video plays (or is paused) on the Player page and the car is parked.
             mirror.configure(ctx.settings.get('mirror'));
-            mirror.setActive(guard.allowed() && page === PAGE.PLAYER && video.playing && !video.audioOnly && !!current, 'player closed');
+            mirror.setActive(guard.allowed() && page === PAGE.PLAYER && video.playing && !video.audioOnly && !!current, guard.allowed() ? 'player closed' : guard.hint());
             mirror.tick();
             const cv = ui.draw(ctx.canvas(W, H), ctx.theme(), viewModel(), actions);
             return ctx.ui.image('MAIN_GFX', cv);

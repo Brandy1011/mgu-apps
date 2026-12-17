@@ -1,8 +1,8 @@
 {
   "id": "mgu_video_hub",
   "title": "MGU Video Hub",
-  "description": "Play local videos and YouTube links while parked, optionally mirrored to the instrument cluster and head-up display. Extra playback tools may be required.",
-  "version": "0.4.2",
+  "description": "Play local videos and YouTube links, with optional central display playback while driving and parked mirroring to the instrument cluster and head-up display. Extra playback tools may be required.",
+  "version": "0.4.3",
   "mguInternet": true,
   "vendor": "G21 Offline Lab",
   "loggingId": "OVH1",
@@ -47,7 +47,9 @@
       "options":[["640","640 x 360 (recommended)"],["960","960 x 540"]]},
     {"key":"audio", "label":"Audio output", "type":"choice", "default":"off",
       "options":[["off","Off - video only"],["car","Car speakers (recommended)"],["alsa","ALSA - requires aplay"]]},
-    {"key":"driveAudio", "label":"While driving", "type":"choice", "default":"sound",
+    {"key":"drivingPlayback", "label":"Central display playback while driving", "type":"choice", "default":"off",
+      "options":[["off","Off (parked only)"],["on","On (central display only)"]]},
+    {"key":"driveAudio", "label":"When playback must stop while driving", "type":"choice", "default":"sound",
       "options":[["sound","Picture off, sound goes on"],["stop","Stop playback"]]},
     {"key":"mirror", "label":"Also show video on (parked)", "type":"choice", "default":"off",
       "options":[["off","Central display only"],["cluster","Instrument cluster"],["hud","Head-up display"],["both","Cluster and HUD"]]}

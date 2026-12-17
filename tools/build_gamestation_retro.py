@@ -13,6 +13,7 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 import tarfile
 import tempfile
 
@@ -84,8 +85,15 @@ def build_gcc(args, work, selected):
     subprocess.run(['gcc', '-std=c99', '-O2', '-Wall', '-Wextra', '-Werror', *include, '-fPIE', '-pie',
                     '-nostartfiles', '-s', '-o', work / 'mgu-gamestation-retro', start, NATIVE / 'runner.c', compat,
                     '-Wl,--no-as-needed', '-l:libdl.so.2', '-l:libpthread.so.0'], check=True)
+    set_mgu_interpreter(work / 'mgu-gamestation-retro')
     for name in [*(key + '.so' for key in selected), 'mgu-gamestation-retro']:
         check_glibc217(work / name)
+
+
+def set_mgu_interpreter(path):
+    # The MGU has its dynamic loader only at /lib/ld-linux-x86-64.so.2 (no /lib64): without this the
+    # worker fails on the car with "not found" before main().
+    subprocess.run([sys.executable, str(Path(__file__).resolve().parent / 'set_elf_interpreter.py'), str(path)], check=True)
 
 
 def main():
@@ -138,6 +146,7 @@ def main():
                            check=True)
         subprocess.run([*compiler, '-std=c99', '-O2', '-Wall', '-Wextra', '-Werror', '-s',
                         '-o', work / 'mgu-gamestation-retro', NATIVE / 'runner.c', '-ldl'], check=True)
+        set_mgu_interpreter(work / 'mgu-gamestation-retro')
         for name in [*(key + '.so' for key in selected), 'mgu-gamestation-retro']:
             dest = NATIVE / name
             dest.write_bytes((work / name).read_bytes())

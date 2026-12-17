@@ -1,7 +1,7 @@
 {
   "id": "mgu-sound-pcm",
   "kind": "tool",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "title": "Active Sound PCM Output",
   "description": "Live 48 kHz stereo output for Active Sound into the SmartX endpoint of a BMW media source that Active Sound connected to the front speakers",
   "mguHmi": ["ID7"],
