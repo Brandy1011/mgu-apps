@@ -1,10 +1,16 @@
-# Game Station 0.16.4
+# Game Station 0.16.5
 
 GameStation runs retro games offline on BMW iDrive 7 with the MGU Node.js 8 OAP runtime. The BMW screen renders the games. The app-menu icon uses 98 × 81 visible artwork centred in its 140 × 140 transparent canvas. Phones provide controls and ROM management over the car's local Wi-Fi. Bring your own legally obtained ROMs.
 
 ## Passenger play while moving
 
 Enable **Settings → Passenger play while moving (phone)** to let passengers continue playing on the centre display with a paired phone or a gamepad connected to that phone. The option defaults to off. While moving, the app temporarily switches iDrive gameplay to phone input and restores your controller setup once parked. The centre display and phone show the passenger-play status. Cluster and HUD mirroring, speaker and GPU tests, and manual save-state controls stay parked-only. A missing, invalid or stale speed signal pauses the game in either mode.
+
+## New in 0.16.5: car sound connects first, box art downloads on Node 8
+
+- **Car speakers:** with 0.16.3 the helper started, but every attempt ended with `audio: ALSA endpoint: probe timed out` (G20 log, issue #25) and the route was never connected. GameStation checked the SmartX port `CarLifeMedia_CF_48_STEREO` *before* asking AudioManager to connect CarLifeMedia, and that port does not answer until the source is connected. Now, as Moonride does it, the source is connected first and the port is checked afterwards; if the check fails, GameStation disconnects its own route again and marks CarLifeMedia unavailable. A dedicated `GameStationMedia` endpoint is still checked before routing. Probe and open may take up to 5 s / 6 s (was 1.8 s / 2 s), and the log records how long the ALSA open took (`audio: ALSA device opened in … ms`).
+- **Box art download:** on the car it always failed with `covers offline: "listener" argument must be a function`. GameStation called `https.get(url, options, callback)`, which exists only from Node 10.9; Node 8 on the MGU now gets the `https.get(options, callback)` form.
+- Not yet confirmed in a car: whether CarLifeMedia plays once connected. If not, the log now shows the exact step.
 
 ## New in 0.16.3: sound on the car speakers really plays
 

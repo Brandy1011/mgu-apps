@@ -254,8 +254,10 @@ async function checkCarLife() {
     };
     const route = new AudioRoute(signals, {wait: async () => {}});
     const probed = [];
-    assert.strictEqual(await route.acquire(allowed, async d => { probed.push(d); }), CARLIFE_DEVICE);
+    assert.strictEqual(await route.acquire(allowed, async d => { probed.push(d); methods.push('probe'); }), CARLIFE_DEVICE);
     assert.deepStrictEqual(probed, ['plug:smartx:CarLifeMedia_CF_48_STEREO']);
+    // the CarLifeMedia port answers only once the source is connected (0.16.3 probed first and timed out)
+    assert.ok(methods.indexOf('probe') > methods.indexOf('connect'), 'probe after the connect');
     assert.deepStrictEqual(links.map(c => c.mainConnectionID), [9, 40], 'the leftover 287 link goes, CarPlay is left alone');
     assert.strictEqual(route.info.state, 'Connected');
     assert.ok(await route.check());
@@ -274,10 +276,11 @@ async function checkCarLife() {
     assert.strictEqual(await route.acquire(allowed, async () => {}), CARLIFE_DEVICE);
     await route.release();
 
-    // a failed probe leaves nothing marked available
-    await rejects(route.acquire(allowed, async () => { throw Error('ALSA endpoint: permission denied'); }), /permission denied/);
+    // a failed probe (now after the connect) disconnects our route and leaves nothing marked available
+    await rejects(route.acquire(allowed, async () => { throw Error('ALSA endpoint: probe timed out'); }), /probe timed out/);
     assert.strictEqual(marked, false);
     assert.ok(!route.owner);
+    assert.deepStrictEqual(links.map(c => c.mainConnectionID), [9], 'our connection is gone again');
     console.log('ok: CarLifeMedia route (as Moonride): mark available, sweep leftover, connect, release, no take-back');
 }
 async function checkRoutedOutput() {

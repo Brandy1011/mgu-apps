@@ -8,6 +8,8 @@ const RATE = 48000;
 const BUFFER_MS = 64;
 const STOP_MS = 120;
 const MAX_ATTEMPTS = 4;
+// SmartX can take a few seconds to open and negotiate (the car answers through its audio daemon).
+const PROBE_MS = 5000, OPEN_MS = 6000;
 const HELPER = '/var/opt/mgu-gamestation-audio/current/mgu-gamestation-audio';
 const MAX_PENDING = RATE * 4 / 25;
 // Game sound for a paired phone (Settings > Game Audio Output > Paired phone only): 24 kHz stereo S16_LE
@@ -95,8 +97,8 @@ class AudioOutput {
         // runs as the app's own child (works only for endpoints the app's uid may open).
         this.spawn = opts.spawn || ((command, args, o) => serviceUp() ? spawnService('play', args[0]) : spawn(command, args, o));
         this.command = opts.command || HELPER;
-        this.probe = opts.probe || (device => serviceUp() ? probeService(device) : new Promise((resolve, reject) => {
-            execFile(this.command, ['--probe', device], {timeout: 1800, killSignal: 'SIGKILL', maxBuffer: 4096},
+        this.probe = opts.probe || (device => serviceUp() ? probeService(device, undefined, PROBE_MS) : new Promise((resolve, reject) => {
+            execFile(this.command, ['--probe', device], {timeout: PROBE_MS, killSignal: 'SIGKILL', maxBuffer: 4096},
                 (error, _, stderr) => error ? reject(new Error('ALSA endpoint: ' +
                     (String(stderr || '').trim().slice(-200) || error.message))) : resolve());
         }));
@@ -223,7 +225,8 @@ class AudioOutput {
         const child = this.spawn(this.command, [this.device], {stdio: ['pipe', 'pipe', 'pipe']});
         this.child = child;
         child.pcmStats = null;
-        if (this.waitForOpen || child.awaitStats) this.readyTimer = setTimeout(() => this.fail(child, 'ALSA setup timed out'), 2000);
+        if (this.waitForOpen || child.awaitStats) this.readyTimer = setTimeout(() => this.fail(child, 'ALSA setup timed out'), OPEN_MS);
+        const startedAt = this.now();
         let report = '';
         child.on('error', e => this.fail(child, e.message));
         child.stdin.on('error', e => { if (e.code !== 'EPIPE') this.fail(child, e.message); });
@@ -243,7 +246,7 @@ class AudioOutput {
                             this.readyTimer = null;
                             this.opened = true;
                             this.failures = 0;
-                            this.onState('ALSA device opened');
+                            this.onState('ALSA device opened in ' + Math.max(0, this.now() - startedAt) + ' ms');
                         }
                         child.pcmStats = stats;
                     }
