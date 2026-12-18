@@ -276,6 +276,7 @@
       "title": "Cluster Lyrics",
       "version": "0.1.5",
       "path": "apps/cluster_lyrics",
+      "icon": "icon.png",
       "mguHmi": [
         "ID7"
       ],
@@ -409,6 +410,7 @@
       "title": "Light Flasher",
       "version": "0.1.26",
       "path": "apps/light_flasher",
+      "icon": "icon.png",
       "mguHmi": [
         "ID7"
       ],
