@@ -14,8 +14,11 @@ const LIBRETRO_CORES = {
     vb: 'Beetle VB d5ae54c', ws: 'Beetle WonderSwan 4b01295', ngp: 'Beetle NGP a50d5ac', ps1: 'PCSX ReARMed 0f544ce',
     nds: 'melonDS 4081e83', n64: 'ParaLLEl N64 df52ac4 (Angrylion)',
 };
-// Native cores tried before the bundled JavaScript ones (GameStation Retro Cores 0.5.0).
-const NATIVE_FIRST = {snes: ['snes', 'Supafaust 642d1d1'], gb: ['gb', 'Gambatte b14881d'], genesis: ['md', 'BlastEm b910633']};
+// Native cores tried before the bundled JavaScript ones (GameStation Retro Cores 0.5.0; Master System and
+// Game Gear through BlastEm with Retro Cores 0.6.0, which crops their picture to the visible area).
+const NATIVE_FIRST = {snes: ['snes', 'Supafaust 642d1d1'], gb: ['gb', 'Gambatte b14881d'], genesis: ['md', 'BlastEm b910633'],
+    sms: ['md', 'BlastEm b910633'], gg: ['md', 'BlastEm b910633']};
+const SEGA_8BIT = ['sms', 'gg'];
 
 function native(id, short, title, extensions, players, buttons, validate, options) {
     return Object.assign({id, core: LIBRETRO_CORES[id] + ' / Native', short, title, tag: short, extensions, players, buttons, validate,
@@ -23,12 +26,23 @@ function native(id, short, title, extensions, players, buttons, validate, option
         audio: 'stereo', experimental: true}, options);
 }
 
+/** iNES / NES 2.0 mapper number (an "archaic" header keeps only the low nibble: its bytes 7-15 are often junk). */
+function nesMapper(bytes) {
+    const format = bytes[7] & 12;
+    return (bytes[6] >> 4) | (format === 4 ? 0 : bytes[7] & 0xf0) | (format === 8 ? (bytes[8] & 15) << 8 : 0);
+}
+
+/** Whether the native NES core (FCEUmm) runs this cartridge. Every board without a battery does; a battery is
+ * shared with the JavaScript core as one 8 KiB file, so only NROM, MMC1 and MMC3 boards without a trainer
+ * keep it. The helper still refuses a battery RAM of another size, and the app then falls back to JavaScript. */
+function nesNative(bytes) {
+    if (bytes.length < 16) return false;
+    return !(bytes[6] & 2) || (!(bytes[6] & 4) && [0, 1, 4].includes(nesMapper(bytes)));
+}
+
 function createNes(bytes, paint, options) {
     const opts = options || {};
-    // Prefer the native core for conventional iNES boards with the existing SRAM layout.
-    const mapper = (bytes[6] >> 4) | (bytes[7] & 0xf0);
-    if (!opts.preferJs && opts.canRun && process.platform === 'linux' && process.arch === 'x64' &&
-        (bytes[7] & 12) === 0 && !(bytes[6] & 4) && bytes[8] <= 1 && [0, 1, 4].includes(mapper)) {
+    if (!opts.preferJs && opts.canRun && process.platform === 'linux' && process.arch === 'x64' && nesNative(bytes)) {
         const retro = require('./retro_core');
         const helper = opts.helper || retro.HELPER;
         try {
@@ -40,17 +54,21 @@ function createNes(bytes, paint, options) {
     return new (require('./nes_core').NesGame)(bytes, paint, opts);
 }
 
-/** The native core for snes/gb/genesis when the Retro Cores tool has it, else the JavaScript core. */
+/** The native core for snes/gb/genesis/sms/gg when the Retro Cores tool has it, else the JavaScript core. */
 function preferNative(kind, js) {
     return (bytes, paint, options) => {
-        const opts = options || {}, native = NATIVE_FIRST[kind][0];
+        const opts = options || {}, native = NATIVE_FIRST[kind][0], sega = SEGA_8BIT.includes(kind);
         if (!opts.preferJs && opts.canRun && process.platform === 'linux' && process.arch === 'x64') {
             const retro = require('./retro_core');
             const helper = opts.helper || retro.HELPER;
             try {
                 fs.accessSync(helper, fs.constants.X_OK);
                 fs.accessSync(path.join(path.dirname(helper), native + '.so'), fs.constants.R_OK);
-                return new retro.RetroGame(native, bytes, paint, opts);
+                // Master System / Game Gear: BlastEm tells them apart by the name's extension; its pad buttons
+                // are mapped for the Sega 8-bit pads, and a copier header goes.
+                if (sega && !retro.helperIs060OrLater(helper)) throw new Error('Retro Cores before 0.6.0 show no cropped SMS/GG picture');
+                const rom = sega && bytes.length % 8192 === 512 ? bytes.subarray(512) : bytes;
+                return new retro.RetroGame(native, rom, paint, sega ? Object.assign({}, opts, {pad: kind}) : opts);
             } catch (_) { /* optional native component absent or unavailable */ }
         }
         return js(bytes, paint, opts);
@@ -80,12 +98,12 @@ const platforms = [
         create: (...args) => new (require('./chip8_core').Chip8Game)(...args), players: 1,
         buttons: HEX_KEYS, video: [128, 64], audio: 'mono', states: true,
         validate: bytes => bytes.length >= 2 && bytes.length <= 3584},
-    {id: 'sms', core: 'jsmoo Sega / JS (vendored)', short: 'MASTER SYSTEM', title: 'Sega Master System', tag: 'SMS', extensions: ['.sms'],
-        create: (...args) => new (require('./sega_core').SegaGame)(...args), players: 2,
+    {id: 'sms', core: 'jsmoo Sega / JS (vendored)', nativeCore: NATIVE_FIRST.sms[1] + ' / Native', short: 'MASTER SYSTEM', title: 'Sega Master System', tag: 'SMS', extensions: ['.sms'],
+        create: preferNative('sms', (...args) => new (require('./sega_core').SegaGame)(...args)), players: 2,
         buttons: DIRECTIONS.concat(['a', 'b', 'start']), video: [256, 240], audio: 'mono',
         experimental: true, validate: bytes => validSega(bytes, [3, 4])},
-    {id: 'gg', core: 'jsmoo Sega / JS (vendored)', short: 'GAME GEAR', title: 'Sega Game Gear', tag: 'GG', extensions: ['.gg'],
-        create: (...args) => new (require('./sega_core').SegaGame)(...args), players: 1,
+    {id: 'gg', core: 'jsmoo Sega / JS (vendored)', nativeCore: NATIVE_FIRST.gg[1] + ' / Native', short: 'GAME GEAR', title: 'Sega Game Gear', tag: 'GG', extensions: ['.gg'],
+        create: preferNative('gg', (...args) => new (require('./sega_core').SegaGame)(...args)), players: 1,
         buttons: DIRECTIONS.concat(['a', 'b', 'start']), video: [160, 144], audio: 'stereo',
         experimental: true, validate: bytes => validSega(bytes, [5, 6, 7])},
     {id: 'genesis', core: 'mdcore 0.1.0 / Wasm', nativeCore: NATIVE_FIRST.genesis[1] + ' / Native', short: 'MEGA DRIVE', title: 'Sega Mega Drive / Genesis', tag: 'MD', extensions: ['.md', '.gen'],
@@ -176,4 +194,4 @@ function validRom(kind, name, bytes) {
 }
 
 module.exports = {platforms, byId, consoles, extensions, detect, validRom, maxRom, MAX_ROM, validNdsHeader, ndsHeaderCrc,
-    validN64Header, NATIVE_FIRST};
+    validN64Header, NATIVE_FIRST, nesNative, nesMapper};

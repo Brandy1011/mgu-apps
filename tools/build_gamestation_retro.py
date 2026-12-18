@@ -145,7 +145,7 @@ def main():
             subprocess.run(['strip', '--strip-unneeded', '-o', work / (name + '.so'), source / output],
                            check=True)
         subprocess.run([*compiler, '-std=c99', '-O2', '-Wall', '-Wextra', '-Werror', '-s',
-                        '-o', work / 'mgu-gamestation-retro', NATIVE / 'runner.c', '-ldl'], check=True)
+                        '-o', work / 'mgu-gamestation-retro', NATIVE / 'runner.c', '-ldl', '-lpthread'], check=True)
         set_mgu_interpreter(work / 'mgu-gamestation-retro')
         for name in [*(key + '.so' for key in selected), 'mgu-gamestation-retro']:
             dest = NATIVE / name

@@ -86,7 +86,7 @@ mgu.run({
         const listPage = {};
         let session = null, running = false, grabbed = false, lastInputgateAt = 0;
         let counts = library.counts(), countsAt = Date.now();
-        let fps = 0, fpsFrames = 0, fpsAt = Date.now(), lastBroadcast = 0;
+        let fps = 0, fpsFrames = 0, fpsAt = Date.now(), lastBroadcast = 0, pacingLogAt = 0, pacingLogged = '';
         let videoFps = 0, lastSubmitted = 0, lastDeferred = 0, videoBusyUntil = 0, lastGpu = null;
         let outputDue = 0, emulationTimer = null, videoBuffer = null;
         let direct = null, directSeq = 0, pictureRect = null, touch = {x: 0, y: 0, down: false};
@@ -824,6 +824,12 @@ mgu.run({
             }
             mirror.tick();
         }
+        function pacingText() {
+            const p = session && typeof session.game.pacing === 'function' ? session.game.pacing() : null;
+            if (!p) return session ? 'JavaScript core (' + byId[session.kind].core + ')' : '-';
+            return p.skipped + ' frames without picture to keep up / ' + p.resyncs + ' clock restarts' +
+                (p.canSkip ? '' : ' (helper before 0.6.0: no catch-up frames)');
+        }
         function diagnostics() {
             const d = audio.diagnostics(), memory = process.memoryUsage(), phones = server.status();
             const rows = [
@@ -834,6 +840,7 @@ mgu.run({
                 ['Emulated FPS', session ? fps + ' FPS / ' + Math.round(fps * session.frameMs / 10) + '% speed' : 'Idle'],
                 ['Frame time', session ? session.average().toFixed(1) + ' ms avg / ' + session.maximum().toFixed(1) + ' ms max' +
                     (session.game.asynchronous ? ' (helper round trip)' : '') : '-'],
+                ['Frame pacing', pacingText()],
                 ['Memory', Math.round(memory.rss / 1048576) + ' MB RSS / ' + Math.round(memory.heapUsed / 1048576) + ' MB JS'],
                 ['App CPU', cpuPercent + '% of one CPU (JS process)'],
                 ['Frame buffer', session && session.frame ? session.frame.width + 'x' + session.frame.height +
@@ -1001,6 +1008,13 @@ mgu.run({
                 }
                 fps = Math.round(fpsFrames * 1000 / elapsed);
                 fpsFrames = 0;
+                // Every half minute of play, how the native core kept time (for logs in issue reports).
+                const pacing = running && pacingText();
+                if (pacing && now - pacingLogAt >= 30000 && pacing !== pacingLogged) {
+                    pacingLogAt = now;
+                    pacingLogged = pacing;
+                    log.info('[GameStation] ' + fps + ' FPS, pacing: ' + pacing);
+                }
                 fpsAt = now;
                 cpu = process.cpuUsage();
                 cpuPercent = Math.round((usage.user + usage.system) / (elapsed * 10));

@@ -3,6 +3,7 @@
 #include "libretro.h"
 
 #include <dlfcn.h>
+#include <pthread.h>
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -35,6 +36,8 @@ static size_t samples;
 static int frame_error;
 static FILE *protocol;
 static bool ngp, ps1, nds, n64;
+/* md core (BlastEm) given a Master System or Game Gear cartridge (by its extension) */
+static bool md_sms, md_gg;
 /* n64: both analog sticks per port (left = control stick, right = C buttons), libretro range */
 static int16_t analog[2][4];
 /* nds: the touch screen, as libretro pointer coordinates over the whole picture */
@@ -45,12 +48,28 @@ static const char *save_dir, *system_dir, *nds_layout = "Left/Right";
 /* Direct video: frames go to a /dev/shm/mgu-video-* ring the renderer reads by
  * itself (mgu-render "Video": 64-byte header, nslot I420 frames). The picture is
  * enlarged by a whole number first, so the renderer's linear filter keeps pixels sharp. */
-enum { VIDEO_SLOTS = 3, VIDEO_HEADER = 64, VIDEO_MAX_SIDE = 2048 };
+enum { VIDEO_SLOTS = 3, VIDEO_HEADER = 64, VIDEO_MAX_SIDE = 2048, VIDEO_MAX_SOURCE = 1024 };
 static int video_fd = -1;
 static uint8_t *video_map;
 static size_t video_size;
 static uint32_t video_seq, video_slot, out_w, out_h;
-static uint8_t *yrow, *ys, *us, *vs;
+/* The converter's own state (the video thread's, or the main thread's without one). */
+static uint8_t *ys, *us, *vs;
+static uint16_t *rowsum;
+static uint32_t yuv16[65536];
+static int yuv16_format = -1;
+/* A copied source frame for the video thread: [0] is filled by the core's callback, [1] converted. */
+struct source { uint8_t *pixels; size_t capacity; unsigned w, h, bytes; enum retro_pixel_format format; };
+static struct source video_in[2];
+static pthread_t video_thread;
+static pthread_mutex_t video_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t video_wake = PTHREAD_COND_INITIALIZER, video_done = PTHREAD_COND_INITIALIZER;
+static bool video_threaded, video_queued, video_busy, video_quit;
+static int video_failed;
+static uint32_t shown_w, shown_h; /* the size the ring header announces */
+/* Request flag (bit 31 of the first pad word): run this frame without a picture, to catch up. */
+enum { SKIP_VIDEO = 0x80000000u };
+static bool skip_video;
 
 static bool environment(unsigned cmd, void *data)
 {
@@ -99,6 +118,17 @@ static bool environment(unsigned cmd, void *data)
                 if (!strcmp(cpu, "dynamic_recompiler") || !strcmp(cpu, "cached_interpreter")) variable->value = cpu;
             }
         }
+        if (md_sms || md_gg) {
+            /* BlastEm's crop is made for the Mega Drive picture (13/14 columns, 11/8 lines): a Master System
+             * frame keeps 16-line borders above and below, and a Game Gear frame is never narrowed to the
+             * 160 x 144 the handheld shows. Crop to the visible area (BlastEm draws 255 active Master System
+             * columns, so one border column stays at the right). */
+            static const char *const keys[4] = {"blastem_overscan_top", "blastem_overscan_bottom",
+                                                "blastem_overscan_left", "blastem_overscan_right"};
+            static const char *const sms[4] = {"27", "24", "13", "14"}, *const gg[4] = {"51", "99", "61", "62"};
+            for (size_t i = 0; i < 4; i++)
+                if (!strcmp(variable->key, keys[i])) variable->value = md_gg ? gg[i] : sms[i];
+        }
         if (ps1) {
             if (!strcmp(variable->key, "pcsx_rearmed_bios")) variable->value = "HLE";
             if (!strcmp(variable->key, "pcsx_rearmed_memcard1")) variable->value = "libretro";
@@ -124,6 +154,10 @@ static bool environment(unsigned cmd, void *data)
         /* Block core-managed files. PS1 uses HLE and the frontend memory card. */
         *(const char **)data = "/dev/null";
         return true;
+    case RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE:
+        /* Bit 0 video, bit 1 audio: a catch-up frame needs no picture, but all of its sound. */
+        if (data) *(int *)data = skip_video ? 2 : 3;
+        return true;
     case RETRO_ENVIRONMENT_GET_GAME_INFO_EXT:
         if (!content.data) return false;
         *(const struct retro_game_info_ext **)data = &content;
@@ -138,14 +172,17 @@ static bool environment(unsigned cmd, void *data)
     }
 }
 
-static inline void source_rgb(const uint8_t *row, unsigned x, unsigned bytes, int *r, int *g, int *b)
+/* Full-range BT.601 as Y | U << 8 | V << 16. Pure red and pure blue reach 256 in V or U: clamp. */
+static inline uint32_t yuv(int r, int g, int b)
 {
-    if (bytes == 4) {
-        *r = row[x * 4 + 2]; *g = row[x * 4 + 1]; *b = row[x * 4];
-        return;
-    }
-    unsigned p = row[x * 2] | ((unsigned)row[x * 2 + 1] << 8);
-    unsigned rgb565 = format == RETRO_PIXEL_FORMAT_RGB565;
+    int y = (19595 * r + 38470 * g + 7471 * b + 32768) >> 16;
+    int u = (-11059 * r - 21709 * g + 32768 * b + 8421376) >> 16;
+    int v = (32768 * r - 27439 * g - 5329 * b + 8421376) >> 16;
+    return (uint32_t)y | (uint32_t)(u > 255 ? 255 : u) << 8 | (uint32_t)(v > 255 ? 255 : v) << 16;
+}
+
+static inline void rgb16(unsigned p, unsigned rgb565, int *r, int *g, int *b)
+{
     *r = (int)(((p >> (10 + rgb565)) & 31) * 255 / 31);
     *g = (int)(((p >> 5) & (rgb565 ? 63 : 31)) * 255 / (rgb565 ? 63 : 31));
     *b = (int)((p & 31) * 255 / 31);
@@ -174,45 +211,112 @@ static int video_reserve(size_t frame)
     return 0;
 }
 
-/* Full-range BT.601 I420, chroma averaged over each 2 x 2 block of the enlarged picture. */
-static void video_direct(const void *data, unsigned w, unsigned h, size_t pitch, unsigned bytes)
+/* One row enlarged s times, the last pixel repeated into an odd extra column. */
+static void widen(uint8_t *out, const uint8_t *src, unsigned w, unsigned s, unsigned W)
+{
+    unsigned x = 0;
+    switch (s) {
+    case 1: memcpy(out, src, w); break;
+    case 2: for (; x < w; x++) out[2 * x] = out[2 * x + 1] = src[x]; break;
+    case 3:
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+        /* Four pixels as three words: aaab bbcc cddd. */
+        for (; x + 4 <= w; x += 4) {
+            uint32_t a = src[x], b = src[x + 1], c = src[x + 2], d = src[x + 3];
+            uint32_t words[3] = {a * 0x010101u | b << 24, b * 0x0101u | c * 0x01010000u, c | d * 0x01010100u};
+            memcpy(out + 3 * x, words, 12);
+        }
+#endif
+        for (; x < w; x++) out[3 * x] = out[3 * x + 1] = out[3 * x + 2] = src[x];
+        break;
+    default:
+        for (; x < w; x++) {
+            uint32_t four = src[x] * 0x01010101u;
+            memcpy(out + 4 * x, &four, 4);
+        }
+    }
+    for (x = w * s; x < W; x++) out[x] = src[w - 1];
+}
+
+/* Full-range BT.601 I420, chroma averaged over each 2 x 2 block of the enlarged picture,
+ * into the next slot of the ring. Tables instead of divisions: every pixel costs a few loads. */
+static int video_convert(const uint8_t *data, unsigned w, unsigned h, size_t pitch, unsigned bytes,
+                         enum retro_pixel_format pixel_format)
 {
     unsigned s = video_scale(w, h);
-    unsigned W = (w * s + 1) & ~1u, H = (h * s + 1) & ~1u;
-    if (W < 16 || H < 16 || W > VIDEO_MAX_SIDE || H > VIDEO_MAX_SIDE) { frame_error = 1; return; }
-    size_t ysz = (size_t)W * H, csz = (size_t)(W / 2) * (H / 2), frame = ysz + 2 * csz;
-    if (video_reserve(frame) < 0) { frame_error = 1; return; }
-    for (unsigned y = 0; y < h; y++) {
-        const uint8_t *row = (const uint8_t *)data + pitch * y;
-        for (unsigned x = 0; x < w; x++) {
+    unsigned W = (w * s + 1) & ~1u, H = (h * s + 1) & ~1u, CW = W / 2, CH = H / 2;
+    size_t ysz = (size_t)W * H, csz = (size_t)CW * CH, frame = ysz + 2 * csz;
+    if (video_reserve(frame) < 0) return -1;
+    if (bytes == 2 && yuv16_format != (int)pixel_format) {
+        unsigned rgb565 = pixel_format == RETRO_PIXEL_FORMAT_RGB565;
+        for (unsigned p = 0; p < 65536; p++) {
             int r, g, b;
-            source_rgb(row, x, bytes, &r, &g, &b);
-            size_t i = (size_t)y * w + x;
-            ys[i] = (uint8_t)((19595 * r + 38470 * g + 7471 * b + 32768) >> 16);
-            us[i] = (uint8_t)((-11059 * r - 21709 * g + 32768 * b + 8421376) >> 16);
-            vs[i] = (uint8_t)((32768 * r - 27439 * g - 5329 * b + 8421376) >> 16);
+            rgb16(p, rgb565, &r, &g, &b);
+            yuv16[p] = yuv(r, g, b);
+        }
+        yuv16_format = (int)pixel_format;
+    }
+    uint32_t last = 0, lastc = yuv(0, 0, 0);
+    for (unsigned y = 0; y < h; y++) {
+        const uint8_t *row = data + pitch * y;
+        uint8_t *py = ys + (size_t)y * w, *pu = us + (size_t)y * w, *pv = vs + (size_t)y * w;
+        for (unsigned x = 0; x < w; x++) {
+            uint32_t c;
+            if (bytes == 4) {
+                /* Runs of one colour are the rule in these pictures: convert each run once. */
+                uint32_t p = row[x * 4] | (uint32_t)row[x * 4 + 1] << 8 | (uint32_t)row[x * 4 + 2] << 16;
+                if (p != last) { last = p; lastc = yuv(row[x * 4 + 2], row[x * 4 + 1], row[x * 4]); }
+                c = lastc;
+            } else c = yuv16[row[x * 2] | (unsigned)row[x * 2 + 1] << 8];
+            py[x] = (uint8_t)c; pu[x] = (uint8_t)(c >> 8); pv[x] = (uint8_t)(c >> 16);
         }
     }
     uint32_t slot = (video_slot + 1) % VIDEO_SLOTS;
     uint8_t *Y = video_map + VIDEO_HEADER + (size_t)slot * frame, *U = Y + ysz, *V = U + csz;
-    for (unsigned oy = 0; oy < H; oy++) {
-        unsigned sy = oy / s < h ? oy / s : h - 1;
-        if (oy && oy / s == (oy - 1) / s && sy == (oy - 1) / s) { memcpy(Y + (size_t)oy * W, Y + (size_t)(oy - 1) * W, W); continue; }
-        const uint8_t *src = ys + (size_t)sy * w;
-        for (unsigned ox = 0; ox < W; ox++) yrow[ox] = src[ox / s < w ? ox / s : w - 1];
-        memcpy(Y + (size_t)oy * W, yrow, W);
+    for (unsigned sy = 0; sy < h; sy++) {
+        uint8_t *first = Y + (size_t)sy * s * W;
+        widen(first, ys + (size_t)sy * w, w, s, W);
+        for (unsigned k = 1; k < s; k++) memcpy(first + (size_t)k * W, first, W);
     }
-    for (unsigned cy = 0; cy < H / 2; cy++) {
-        unsigned y0 = (2 * cy) / s, y1 = (2 * cy + 1) / s;
-        if (y0 >= h) y0 = h - 1;
-        if (y1 >= h) y1 = h - 1;
-        for (unsigned cx = 0; cx < W / 2; cx++) {
-            unsigned x0 = (2 * cx) / s, x1 = (2 * cx + 1) / s;
-            if (x0 >= w) x0 = w - 1;
-            if (x1 >= w) x1 = w - 1;
-            size_t a = (size_t)y0 * w + x0, b = (size_t)y0 * w + x1, c = (size_t)y1 * w + x0, d = (size_t)y1 * w + x1;
-            U[(size_t)cy * (W / 2) + cx] = (uint8_t)((us[a] + us[b] + us[c] + us[d] + 2) >> 2);
-            V[(size_t)cy * (W / 2) + cx] = (uint8_t)((vs[a] + vs[b] + vs[c] + vs[d] + 2) >> 2);
+    for (unsigned oy = h * s; oy < H; oy++) memcpy(Y + (size_t)oy * W, Y + (size_t)(oy - 1) * W, W);
+    if (!(s & 1)) {
+        /* Even enlargement: every 2 x 2 block lies inside one source pixel. */
+        for (unsigned cy = 0; cy < CH; cy++) {
+            size_t from = (size_t)(cy / (s / 2)) * w, to = (size_t)cy * CW;
+            widen(U + to, us + from, w, s / 2, CW);
+            widen(V + to, vs + from, w, s / 2, CW);
+        }
+    } else {
+        /* Odd enlargement: the source columns and rows each block covers, from tables. */
+        uint16_t x0[VIDEO_MAX_SIDE / 2], x1[VIDEO_MAX_SIDE / 2];
+        for (unsigned cx = 0, a = 0, k = 0; cx < CW; cx++) {
+            x0[cx] = (uint16_t)(a < w ? a : w - 1);
+            if (++k == s) { k = 0; a++; }
+            x1[cx] = (uint16_t)(a < w ? a : w - 1);
+            if (++k == s) { k = 0; a++; }
+        }
+        for (unsigned cy = 0; cy < CH; cy++) {
+            unsigned y0 = (2 * cy) / s, y1 = (2 * cy + 1) / s;
+            if (y0 >= h) y0 = h - 1;
+            if (y1 >= h) y1 = h - 1;
+            for (int plane = 0; plane < 2; plane++) {
+                const uint8_t *src = plane ? vs : us, *r0 = src + (size_t)y0 * w, *r1 = src + (size_t)y1 * w;
+                uint8_t *out = (plane ? V : U) + (size_t)cy * CW;
+                unsigned cx = 0;
+                if (s == 3) {
+                    /* Three blocks cover two source pixels a, b: a a | a b | b b. */
+                    for (unsigned x = 0; x + 1 < w && cx + 3 <= CW; x += 2, cx += 3) {
+                        unsigned a = r0[x] + r1[x], b = r0[x + 1] + r1[x + 1];
+                        out[cx] = (uint8_t)((2 * a + 2) >> 2);
+                        out[cx + 1] = (uint8_t)((a + b + 2) >> 2);
+                        out[cx + 2] = (uint8_t)((2 * b + 2) >> 2);
+                    }
+                }
+                if (cx < CW) {
+                    for (unsigned x = 0; x < w; x++) rowsum[x] = (uint16_t)(r0[x] + r1[x]);
+                    for (; cx < CW; cx++) out[cx] = (uint8_t)((rowsum[x0[cx]] + rowsum[x1[cx]] + 2) >> 2);
+                }
+            }
         }
     }
     uint32_t *head = (uint32_t *)video_map;
@@ -222,14 +326,79 @@ static void video_direct(const void *data, unsigned w, unsigned h, size_t pitch,
     __atomic_store_n(&head[5], slot, __ATOMIC_RELEASE);
     __atomic_store_n(&head[4], ++video_seq, __ATOMIC_RELEASE);
     video_slot = slot;
+    return 0;
+}
+
+/* The video thread converts the newest queued frame while the core already runs the next one. */
+static void *video_main(void *unused)
+{
+    (void)unused;
+    pthread_mutex_lock(&video_lock);
+    for (;;) {
+        while (!video_queued && !video_quit) pthread_cond_wait(&video_wake, &video_lock);
+        if (!video_queued) break;
+        struct source next = video_in[0];
+        video_in[0] = video_in[1];
+        video_in[1] = next;
+        video_queued = false;
+        video_busy = true;
+        pthread_mutex_unlock(&video_lock);
+        int result = video_convert(next.pixels, next.w, next.h, (size_t)next.w * next.bytes, next.bytes, next.format);
+        pthread_mutex_lock(&video_lock);
+        video_busy = false;
+        if (result < 0) __atomic_store_n(&video_failed, 1, __ATOMIC_RELEASE);
+        pthread_cond_broadcast(&video_done);
+    }
+    pthread_mutex_unlock(&video_lock);
+    return NULL;
+}
+
+/* Until every queued frame is in the ring (a new size must be there before the app announces it). */
+static void video_flush(void)
+{
+    if (!video_threaded) return;
+    pthread_mutex_lock(&video_lock);
+    while (video_queued || video_busy) pthread_cond_wait(&video_done, &video_lock);
+    pthread_mutex_unlock(&video_lock);
+}
+
+static void video_direct(const void *data, unsigned w, unsigned h, size_t pitch, unsigned bytes)
+{
+    unsigned s = video_scale(w, h);
+    unsigned W = (w * s + 1) & ~1u, H = (h * s + 1) & ~1u;
+    if (W < 16 || H < 16 || W > VIDEO_MAX_SIDE || H > VIDEO_MAX_SIDE || w > VIDEO_MAX_SOURCE || h > VIDEO_MAX_SOURCE) {
+        frame_error = 1;
+        return;
+    }
     out_w = W;
     out_h = H;
+    if (!video_threaded) {
+        if (video_convert(data, w, h, pitch, bytes, format) < 0) frame_error = 1;
+        return;
+    }
+    /* The core's buffer is only valid during this call: copy it (an unconverted older one is dropped). */
+    size_t line = (size_t)w * bytes, need = line * h;
+    pthread_mutex_lock(&video_lock);
+    struct source *in = &video_in[0];
+    if (in->capacity < need) {
+        free(in->pixels);
+        in->pixels = malloc(need);
+        in->capacity = in->pixels ? need : 0;
+    }
+    if (!in->pixels) frame_error = 1;
+    else {
+        for (unsigned y = 0; y < h; y++) memcpy(in->pixels + line * y, (const uint8_t *)data + pitch * y, line);
+        in->w = w; in->h = h; in->bytes = bytes; in->format = format;
+        video_queued = true;
+        pthread_cond_signal(&video_wake);
+    }
+    pthread_mutex_unlock(&video_lock);
 }
 
 static void video(const void *data, unsigned w, unsigned h, size_t pitch)
 {
     unsigned bytes = format == RETRO_PIXEL_FORMAT_XRGB8888 ? 4 : 2;
-    if (!data) return; /* Repeat the last frame. */
+    if (!data || skip_video) return; /* Repeat the last frame, or none is wanted. */
     unsigned max_w = nds ? 1024 : MAX_WIDTH, max_h = nds ? 1024 : MAX_HEIGHT;
     if (!w || !h || w > max_w || h > max_h || pitch < w * bytes) {
         frame_error = 1;
@@ -242,6 +411,7 @@ static void video(const void *data, unsigned w, unsigned h, size_t pitch)
     if (w > MAX_WIDTH || h > MAX_HEIGHT) { frame_error = 1; return; }
     width = w;
     height = h;
+    unsigned rgb565 = format == RETRO_PIXEL_FORMAT_RGB565;
     for (unsigned y = 0; y < h; y++) {
         const uint8_t *row = (const uint8_t *)data + pitch * y;
         uint8_t *out = picture + y * w * 4;
@@ -251,11 +421,9 @@ static void video(const void *data, unsigned w, unsigned h, size_t pitch)
                 out[1] = row[x * 4 + 1];
                 out[2] = row[x * 4];
             } else {
-                unsigned p = row[x * 2] | ((unsigned)row[x * 2 + 1] << 8);
-                unsigned rgb565 = format == RETRO_PIXEL_FORMAT_RGB565;
-                out[0] = ((p >> (10 + rgb565)) & 31) * 255 / 31;
-                out[1] = ((p >> 5) & (rgb565 ? 63 : 31)) * 255 / (rgb565 ? 63 : 31);
-                out[2] = (p & 31) * 255 / 31;
+                int r, g, b;
+                rgb16(row[x * 2] | ((unsigned)row[x * 2 + 1] << 8), rgb565, &r, &g, &b);
+                out[0] = (uint8_t)r; out[1] = (uint8_t)g; out[2] = (uint8_t)b;
             }
             out[3] = 255;
         }
@@ -308,9 +476,8 @@ static void *load_core(const char *id)
     return dlopen(file, RTLD_NOW | RTLD_LOCAL);
 }
 
-static int send_packet(const uint32_t *header, size_t words, const void *save, size_t save_size)
+static int send_packet(const uint32_t *header, size_t words, size_t pixels_size, const void *save, size_t save_size)
 {
-    size_t pixels_size = video_fd >= 0 ? 0 : (size_t)width * height * 4;
     if (fwrite(header, 4, words, protocol) != words) return -1;
     if (pixels_size && fwrite(picture, 1, pixels_size, protocol) != pixels_size) return -1;
     if (samples && fwrite(pcm, 4, samples, protocol) != samples) return -1;
@@ -368,6 +535,10 @@ int main(int argc, char **argv)
         if (layout && (!strcmp(layout, "Left/Right") || !strcmp(layout, "Top/Bottom"))) nds_layout = layout;
     }
     if (n64 && strcasecmp(ext, ".z64") && strcasecmp(ext, ".n64") && strcasecmp(ext, ".v64")) return 2;
+    if (!strcmp(argv[1], "md")) {
+        md_sms = !strcasecmp(ext, ".sms");
+        md_gg = !strcasecmp(ext, ".gg");
+    }
     if (argc == 4) {
         static const char prefix[] = "/dev/shm/mgu-video-";
         const char *leaf = argv[3] + sizeof(prefix) - 1;
@@ -376,12 +547,16 @@ int main(int argc, char **argv)
             if (!((*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9') ||
                   *c == '-' || *c == '_' || *c == '.')) return 2;
         video_fd = open(argv[3], O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
-        yrow = malloc(VIDEO_MAX_SIDE);
-        ys = malloc(1024 * 1024); us = malloc(1024 * 1024); vs = malloc(1024 * 1024);
-        if (video_fd < 0 || !yrow || !ys || !us || !vs) {
+        size_t plane = (size_t)VIDEO_MAX_SOURCE * VIDEO_MAX_SOURCE;
+        ys = malloc(plane); us = malloc(plane); vs = malloc(plane);
+        rowsum = malloc(VIDEO_MAX_SOURCE * sizeof(*rowsum));
+        if (video_fd < 0 || !ys || !us || !vs || !rowsum) {
             fprintf(stderr, "Could not create the video frame file\n");
             return 2;
         }
+        /* GS_VIDEO_THREAD=0 converts on the core's thread, as before 0.6.0. */
+        const char *thread = getenv("GS_VIDEO_THREAD");
+        video_threaded = !(thread && !strcmp(thread, "0")) && !pthread_create(&video_thread, NULL, video_main, NULL);
     }
     void *core = load_core(argv[1]);
     if (!core) {
@@ -484,9 +659,11 @@ int main(int argc, char **argv)
     uint32_t ready[6] = {1, (uint32_t)(info.timing.fps * 1000 + 0.5),
                          (uint32_t)(info.timing.sample_rate + 0.5), 0, 0, 0};
     width = height = samples = 0;
-    if (send_packet(ready, 6, NULL, 0) < 0) return 1;
+    if (send_packet(ready, 6, 0, NULL, 0) < 0) return 1;
     for (;;) {
         if (fread(input, 4, 2, stdin) != 2) break;
+        skip_video = (input[0] & SKIP_VIDEO) != 0;
+        input[0] &= ~SKIP_VIDEO;
         if (nds) {
             /* nds requests carry the touch screen: i16 x, i16 y, u32 flags (bit 0 pressed). */
             int16_t at[2];
@@ -497,16 +674,31 @@ int main(int argc, char **argv)
         if (n64 && fread(analog, 2, 8, stdin) != 8) break;
         samples = 0;
         retro_run();
-        if (frame_error) {
+        /* A picture of a new size must be in the ring before the app announces that size. */
+        if (video_fd >= 0 && (out_w != shown_w || out_h != shown_h)) {
+            video_flush();
+            shown_w = out_w;
+            shown_h = out_h;
+        }
+        if (frame_error || __atomic_load_n(&video_failed, __ATOMIC_ACQUIRE)) {
             fprintf(stderr, "Invalid retro video frame\n");
             return 2;
         }
         bool changed = save_size && (!have_save || memcmp(save, before, save_size));
-        /* type 3: the picture went to the video file (out_w x out_h), none follows */
-        uint32_t frame[6] = {video_fd >= 0 ? 3 : 2, video_fd >= 0 ? out_w : width, video_fd >= 0 ? out_h : height,
-                             (uint32_t)samples, changed ? (uint32_t)save_size : 0, 0};
-        if (send_packet(frame, 6, save, frame[4]) < 0) return 1;
+        /* type 3: the picture went to the video file (out_w x out_h), none follows.
+         * A frame run without a picture (skip flag) reports 0 x 0. */
+        uint32_t w = skip_video ? 0 : video_fd >= 0 ? out_w : width, h = skip_video ? 0 : video_fd >= 0 ? out_h : height;
+        uint32_t frame[6] = {video_fd >= 0 ? 3 : 2, w, h, (uint32_t)samples, changed ? (uint32_t)save_size : 0, 0};
+        size_t pixels_size = video_fd >= 0 ? 0 : (size_t)w * h * 4;
+        if (send_packet(frame, 6, pixels_size, save, frame[4]) < 0) return 1;
         if (changed) { memcpy(before, save, save_size); have_save = true; }
+    }
+    if (video_threaded) {
+        pthread_mutex_lock(&video_lock);
+        video_quit = true;
+        pthread_cond_signal(&video_wake);
+        pthread_mutex_unlock(&video_lock);
+        pthread_join(video_thread, NULL);
     }
     retro_unload_game();
     retro_deinit();

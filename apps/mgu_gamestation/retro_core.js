@@ -1,6 +1,8 @@
 'use strict';
 
 const {spawn} = require('child_process');
+const fs = require('fs');
+const path = require('path');
 
 const HELPER = '/var/opt/mgu-gamestation-retro/current/mgu-gamestation-retro';
 const HEADER = 24, MAX_AUDIO = 4096, MAX_SAVE = 512 * 1024, MAX_DIRECT = 2048;
@@ -9,6 +11,10 @@ const BY_PATH = ['ps1', 'nds', 'n64'];
 // Extra request bytes after the two pad masks: DS touch screen, N64 analog sticks.
 const EXTRA = {nds: 8, n64: 16};
 const FULL = 0x7fff;
+// Pacing: a frame a whole period late runs without a picture (helper 0.6.0+: bit 31 of the first pad
+// word), so the emulation keeps the clock and the sound stays continuous; at most MAX_SKIP in a row.
+// Further than CATCH_UP periods behind (a stall, a pause) the clock starts again.
+const SKIP_VIDEO = 0x80000000, MAX_SKIP = 3, CATCH_UP = 6;
 const INPUT = ['b', 'y', 'select', 'start', 'up', 'down', 'left', 'right', 'a', 'x', 'l', 'r'];
 
 function mask(pad, id) {
@@ -26,6 +32,11 @@ function mask(pad, id) {
         if (pad.rLeft) bits |= 1 << 13;
         if (pad.rDown) bits |= 1 << 14;
         if (pad.rRight) bits |= 1 << 15;
+    }
+    if (id === 'sms' || id === 'gg') {
+        // BlastEm with a Master System / Game Gear cartridge: buttons 1 and 2 are RetroPad A and R
+        // (Mega Drive B and C), Start is the Game Gear's Start. The Master System's Pause is not wired.
+        bits = (bits & 0xf8) | (pad.a ? 256 : 0) | (pad.b ? 1 << 11 : 0);
     }
     if (id === 'md') {
         // BlastEm: RetroPad B/A/R are Mega Drive A/B/C.
@@ -65,6 +76,16 @@ function stick(pad) {
     return out;
 }
 
+/** Whether the helper next to `helper` is Retro Cores 0.6.0 or later (its component.json): frames without
+ * a picture, and Master System / Game Gear pictures cropped to the visible area. */
+function helperIs060OrLater(helper) {
+    try {
+        const info = JSON.parse(fs.readFileSync(path.join(path.dirname(helper), 'component.json'), 'utf8'));
+        const [major, minor] = String(info.version || '').split('.').map(Number);
+        return major > 0 || major === 0 && minor >= 6;
+    } catch (_) { return false; }
+}
+
 // One isolated libretro process per game. At most one frame request is in flight.
 class RetroGame {
     constructor(id, bytes, paint, opts) {
@@ -72,6 +93,8 @@ class RetroGame {
         this.paint = paint;
         this.opts = opts;
         this.id = id;
+        // The pad layout: the core's own, or the console's when one core runs several (BlastEm: sms, gg).
+        this.pad = opts.pad || id;
         this.header = Buffer.allocUnsafe(HEADER);
         this.offset = 0;
         this.body = this.packet = null;
@@ -84,6 +107,9 @@ class RetroGame {
         this.nextDue = this.sentAt = 0;
         this.inputEpoch = this.sentEpoch = 0;
         this.timer = this.deadline = null;
+        this.immediate = false;
+        this.canSkip = opts.canSkip !== undefined ? !!opts.canSkip : helperIs060OrLater(opts.helper || HELPER);
+        this.skipped = this.skipRun = this.resyncs = 0;
         this.error = '';
         const disc = BY_PATH.includes(id);
         // Direct video: the helper writes frames to this /dev/shm file and the renderer reads it
@@ -191,34 +217,52 @@ class RetroGame {
     }
     schedule() {
         if (!this.started || this.stopped || !this.frameMs || this.sentAt || this.timer || !this.opts.canRun()) return;
-        this.timer = setTimeout(() => {
+        const wait = this.nextDue - Date.now(), send = () => {
             this.timer = null;
-            if (this.stopped || !this.opts.canRun()) return;
-            const now = Date.now(), pads = this.opts.pads(), input = Buffer.alloc(8 + (EXTRA[this.id] || 0));
-            this.nextDue = this.nextDue && now - this.nextDue < this.frameMs ?
-                this.nextDue + this.frameMs : now + this.frameMs;
-            this.sentEpoch = this.inputEpoch;
-            input.writeUInt32LE(mask(pads[0], this.id), 0);
-            input.writeUInt32LE(mask(pads[1], this.id), 4);
-            if (this.id === 'nds') {
-                // The touch screen as libretro pointer coordinates over the whole picture.
-                const p = this.opts.pointer && this.opts.pointer();
-                const at = v => Math.max(-0x7fff, Math.min(0x7fff, Math.round(v * 0xffff - 0x8000)));
-                input.writeInt16LE(p ? at(p.x) : 0, 8);
-                input.writeInt16LE(p ? at(p.y) : 0, 10);
-                input.writeUInt32LE(p && p.down ? 1 : 0, 12);
-            }
-            if (this.id === 'n64') [0, 1].forEach(i => stick(pads[i]).forEach((v, j) => input.writeInt16LE(v, 8 + i * 8 + j * 2)));
-            this.sentAt = now;
-            this.deadline = setTimeout(() => this.fail('Native emulator frame timed out'), 750);
-            this.child.stdin.write(input);
-        }, Math.max(0, this.nextDue - Date.now()));
+            if (!this.stopped && this.opts.canRun()) this.send();
+        };
+        // Behind the clock the next frame goes at once (setTimeout(0) would wait a millisecond).
+        this.immediate = !this.nextDue || wait <= 0;
+        this.timer = this.immediate ? setImmediate(send) : setTimeout(send, wait);
     }
+    send() {
+        const now = Date.now(), pads = this.opts.pads(), input = Buffer.alloc(8 + (EXTRA[this.id] || 0));
+        const late = this.nextDue ? now - this.nextDue : 0;
+        if (!this.nextDue || late > CATCH_UP * this.frameMs) {
+            if (this.nextDue) this.resyncs++;
+            this.nextDue = now;
+        }
+        const skip = this.canSkip && now - this.nextDue >= this.frameMs && this.skipRun < MAX_SKIP;
+        this.skipRun = skip ? this.skipRun + 1 : 0;
+        if (skip) this.skipped++;
+        this.nextDue += this.frameMs;
+        this.sentEpoch = this.inputEpoch;
+        input.writeUInt32LE((mask(pads[0], this.pad) | (skip ? SKIP_VIDEO : 0)) >>> 0, 0);
+        input.writeUInt32LE(mask(pads[1], this.pad), 4);
+        if (this.id === 'nds') {
+            // The touch screen as libretro pointer coordinates over the whole picture.
+            const p = this.opts.pointer && this.opts.pointer();
+            const at = v => Math.max(-0x7fff, Math.min(0x7fff, Math.round(v * 0xffff - 0x8000)));
+            input.writeInt16LE(p ? at(p.x) : 0, 8);
+            input.writeInt16LE(p ? at(p.y) : 0, 10);
+            input.writeUInt32LE(p && p.down ? 1 : 0, 12);
+        }
+        if (this.id === 'n64') [0, 1].forEach(i => stick(pads[i]).forEach((v, j) => input.writeInt16LE(v, 8 + i * 8 + j * 2)));
+        this.sentAt = now;
+        this.deadline = setTimeout(() => this.fail('Native emulator frame timed out'), 750);
+        this.child.stdin.write(input);
+    }
+    /** Frames run without a picture to keep up, and restarts of the clock after falling too far behind. */
+    pacing() { return {skipped: this.skipped, resyncs: this.resyncs, canSkip: this.canSkip}; }
     releaseInput() {
         this.inputEpoch++;
-        clearTimeout(this.timer);
+        if (this.timer) {
+            if (this.immediate) clearImmediate(this.timer);
+            else clearTimeout(this.timer);
+        }
         this.timer = null;
         this.nextDue = 0;
+        this.skipRun = 0;
     }
     sram() { return this.save; }
     fail(message) {
@@ -249,4 +293,4 @@ class RetroGame {
     }
 }
 
-module.exports = {RetroGame, HELPER, mask, stick, BY_PATH};
+module.exports = {RetroGame, HELPER, mask, stick, BY_PATH, helperIs060OrLater, SKIP_VIDEO, MAX_SKIP, CATCH_UP};
