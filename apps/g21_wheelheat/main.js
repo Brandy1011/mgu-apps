@@ -11,6 +11,7 @@ const { SafeDiag, bytes } = require('./safe_diag');
 const Log = require('./session_log');
 const Cycle = require('./cycle_policy');
 const E = require('./ecu_profile');
+const W = require('./window_heat');
 
 // Settings is automatically provided as ONE native tab by the renderer.
 const TABS = ['Comfort', 'Diagnostics', 'Log'];
@@ -77,6 +78,11 @@ mgu.run({
         const pendingStops = new Set();
         const stopAttempts = new Map();
         const alreadyOnSeen = new Map();
+        const windows = new W.WindowHeat({
+            readStatus: () => ctl.readIhkaStatus(),
+            press: key => ctl.pressIhkaKey(key),
+            record: (kind, message) => record(kind, message),
+        });
         let firstUiAt = 0, uiOpenCount = 0, cancelGeneration = 0;
         let lastVehicleRaw = '', lastVehicleLogAt = 0, latestVehicleRaw = '';
         let tab = 0, busy = false, statusBusy = false, statusAt = 0;
@@ -319,6 +325,10 @@ mgu.run({
             smbfPassengerAuto: ctx.settings.get('smbfPassengerAuto') === true,
             seatLevel: Number(ctx.settings.get('seatLevel')),
             seatMins: Number(ctx.settings.get('seatMins')),
+            rearWindowAuto: ctx.settings.get('rearWindowAuto') === true,
+            rearWindowMins: Number(ctx.settings.get('rearWindowMins')),
+            frontWindowAuto: ctx.settings.get('frontWindowAuto') === true,
+            frontWindowMins: Number(ctx.settings.get('frontWindowMins')),
         });
         // Guarded control requires the saved automatic-heating switch.
         const permitted = () => ctx.settings.get('autoEnabled') === true;
@@ -1078,6 +1088,13 @@ mgu.run({
                 }
                 await checkSteeringWheel();
                 await monitorHeaters();
+                // Rear window / windscreen: virtual climate-panel button
+                // presses with an app-side timer (window_heat.js).
+                await windows.step({ now: Date.now(), ignition: cycle.onAt,
+                    vehicleOn: vehicleReportsOn && cycle.mode === 'on' && cycle.onAt === ignition,
+                    startAllowed: vehicleReportsOn && cfg.autoEnabled && permitted() && cycle.canStart() &&
+                        now < cfg.startUntil && ctl.online,
+                    mayContinue: cycle.mayContinue(), tempC: reading.value, tempAt: reading.at, cfg });
             } catch (e) {
                 lastAction = 'Automatic heating error: ' + (e.message || String(e));
                 ctx.log.warn(lastAction);
@@ -1208,8 +1225,19 @@ mgu.run({
                 text(cv, 'Passenger seat', 54, 365, 27, t.text);
                 text(cv, planText('passenger', c.seatPassenger, 'Level ' + c.seatLevel + ' / ' + c.seatMins + ' min'),
                     693, 365, 25, blocked('passenger') && c.seatPassenger ? t.warn : c.seatPassenger ? t.accent : t.dim, { align: 'right' });
+                const windowText = (id, on, mins) => {
+                    if (!c.autoEnabled || !on) return 'off';
+                    const ch = windows.channels[id];
+                    return ch.state === 'idle' ? mins + ' min' : ch.note;
+                };
+                text(cv, 'Rear window', 54, 409, 25, t.text);
+                text(cv, windowText('rear', c.rearWindowAuto, c.rearWindowMins), 693, 409, 24,
+                    c.autoEnabled && c.rearWindowAuto ? t.accent : t.dim, { align: 'right' });
+                text(cv, 'Windscreen', 54, 449, 25, t.text);
+                text(cv, windowText('front', c.frontWindowAuto, c.frontWindowMins), 693, 449, 24,
+                    c.autoEnabled && c.frontWindowAuto ? t.accent : t.dim, { align: 'right' });
                 if (cycle.testBypass)
-                    text(cv, 'One-shot test armed: next ignition ON skips parking time', 54, 470, 20, t.warn);
+                    text(cv, 'One-shot test armed: next ignition ON skips parking time', 54, 492, 18, t.warn);
                 G.panel(cv, t, 788, 62, 788, 445, 'Heating overview');
                 text(cv, 'BDC  ' + (ctl.online ? 'CONNECTED' : 'UNAVAILABLE'), 820, 149, 29,
                     ctl.online ? t.accent : t.warn, { font: 'bold' });
@@ -1223,7 +1251,8 @@ mgu.run({
                 text(cv, 'Remaining scheduled time (STOP button cancels)', 820, 406, 22, t.dim);
                 text(cv, 'Wheel ' + auto.remaining('Steering wheel', now) + 's   Seats ' +
                     Math.max(auto.remaining('Driver seat', now),
-                        auto.remaining('Passenger seat', now)) + 's', 820, 453, 30, t.accent);
+                        auto.remaining('Passenger seat', now)) + 's   Rear ' + windows.remaining('rear', now) +
+                    's   Front ' + windows.remaining('front', now) + 's', 820, 453, 26, t.accent);
                 if (ctx.settings.saveError)
                     text(cv, 'Settings could not be saved; see log', 820, 482, 20, t.warn);
             } else if (tab === 1 && showConditions) {

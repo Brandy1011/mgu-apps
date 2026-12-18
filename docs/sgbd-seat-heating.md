@@ -95,6 +95,14 @@ Fahrzeuglogik (IHKA → Sitzmodul). Ein Druck schaltet aber nur eine Stufe weite
 Stufe vorher über `D8DB` lesen und danach prüfen. Ob „gedrückt“ ohne „losgelassen“ hängen bleibt,
 ist nicht beschrieben.
 
+### Scheibenheizung (für G21 Heating Comfort 0.6.0)
+
+- `D8DB` Byte 5 `STAT_KLIMA_VORN_PRG_HHS_EIN` (Heckscheibe), Byte 6 `STAT_KLIMA_VORN_PRG_HFS_EIN`
+  (Frontscheibe), Tabelle `TAB_KLIMA_SCHEIBENHEIZUNG`: 0 AUS, 1 EIN, 2 getaktet, 0xFF ungültig.
+- `TAB_TASTEN_KLIMA`: `0x02` HHS, `0x03` ENTFROSTUNG, `0x1A` HFS.
+- `RES_0xA126_R` (Antwort auf `31 01 A126`): Byte 1 `STAT_TASTE_HHS_EIN`, Byte 24 `STAT_TASTE_HFS_EIN`
+  (0 nicht gedrückt, 1 gedrückt, 2 nicht verbaut).
+
 ## Abgleich mit BimmerLink-Daten (18.11.2026)
 
 Vom Nutzer entschlüsselte BimmerLink-Daten (`fas_g11`, `ihka_g05`, `bdc_g05`, `ecu-variants`)

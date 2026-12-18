@@ -80,6 +80,7 @@ function boot(t, car, settingsOverride, dir, env) {
                     wheelUntil = Date.now() + data[2] * 1000;
                 return reply;
             }
+            if (sid === 0x31 && car.routine) return car.routine(addr, data);
             return null;
         }
     }
@@ -889,4 +890,47 @@ test('G21: a seat that stays ON on re-check is left to the driver', async t => {
     assert(app.kinds('ALREADY ON?').length >= 1);
     assert(app.kinds('MANUAL ON').some(e => /Driver seat still reports level 2/.test(e.message)));
     assert.equal(wrote(app, 0xE432).length, 0, 'no write over a manual seat setting');
+});
+
+// --- 0.6.0: rear window / windscreen via virtual IHKA buttons -------------
+test('G21: rear window and windscreen switch ON by IHKA button and OFF after their own timers', async t => {
+    withTimers(t);
+    const heat = { 0x02: 0, 0x1A: 0 };
+    const presses = [];
+    const car = Object.assign({}, G21, {
+        '78:d8db': () => pos(0xD8DB, ...Array.from({ length: 28 }, (_, i) => i === 5 ? heat[0x02] : i === 6 ? heat[0x1A] : 0)),
+        routine(addr, data) {
+            assert.equal(addr, 0x78);
+            assert.deepEqual(data.slice(0, 3), [0x01, 0xA1, 0x26]);
+            presses.push(data.slice(3));
+            if (data[4] === 1) heat[data[3]] = heat[data[3]] ? 0 : 1;
+            return [0x71, 0x01, 0xA1, 0x26, ...new Array(41).fill(0)];
+        },
+    });
+    const app = boot(t, car, { wheelAuto: false, seatDriver: false, seatPassenger: false,
+        rearWindowAuto: true, rearWindowMins: 6, frontWindowAuto: true, frontWindowMins: 3 });
+    await app.drive(93);
+    await app.tick(60000);
+    assert.equal(heat[0x02], 1, 'rear window ON');
+    assert.equal(heat[0x1A], 1, 'windscreen ON');
+    assert.deepEqual(presses, [[0x02, 1], [0x02, 0], [0x1A, 1], [0x1A, 0]], 'press and release each');
+    assert(app.kinds('WINDOW ON').length === 2);
+    assert.match(app.screen().join('\n'), /Rear window[\s\S]*ON \(app timer\)/);
+    await app.tick(150000);
+    assert.equal(heat[0x1A], 0, 'windscreen OFF after 3 min');
+    assert.equal(heat[0x02], 1);
+    await app.tick(200000);
+    assert.equal(heat[0x02], 0, 'rear window OFF after 6 min');
+    assert.equal(presses.length, 8);
+    assert.equal(app.writes().filter(w => w.sid === 0x2E).length, 0, 'no BDC write');
+});
+
+test('G21: window heating stays off when its setting is off', async t => {
+    withTimers(t);
+    let routines = 0;
+    const car = Object.assign({}, G21, { routine() { routines++; return null; } });
+    const app = boot(t, car, { wheelAuto: false, seatDriver: false, seatPassenger: false });
+    await app.drive(93);
+    await app.tick(60000);
+    assert.equal(routines, 0);
 });

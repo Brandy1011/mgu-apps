@@ -1,5 +1,9 @@
 # Heating Comfort changelog
 
+## 0.6.0
+
+- New: rear window and windscreen heating as AutoHeat options (default 6 and 3 minutes, both off until enabled). The app presses the climate panel's own buttons through the IHKA (`31 01 A126`, keys `0x02` HHS / `0x1A` HFS, press then release) and reads the state from `22 D8DB` bytes 5/6 (IHKA_G05.prg). The timer runs in the app; OFF is a second press. Presses only follow a fresh read that shows the opposite state, so the physical buttons keep working and an unknown state never toggles a heater. A window that is already ON or switched off by hand is left alone; a windscreen reported as not installed is skipped.
+
 ## 0.5.7
 
 - Fix: a seat was given up after one reading. When the BDC reported the seat as already ON right before the first ON (log of 15 December: driver seat, 16 s after ignition), the app treated it as a manual setting, sent nothing and made no further attempt; the seat stayed cold. The app now logs `ALREADY ON?` with the raw reply, forces a fresh read at least 4 s later and sends ON if the seat is OFF by then. Only if the seat still reports ON is it left to the driver (`MANUAL ON`, with the raw reply).

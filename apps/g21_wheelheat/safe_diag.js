@@ -4,6 +4,7 @@
 // while moving only with a recent speed signal and a positive BDC readback.
 const { Diag, hex, NRC, replyTo } = require('./kit/diag');
 const E = require('./ecu_profile');
+const W = require('./window_heat');
 class SafeDiag {
     constructor(ctx, target, probeDid) {
         this.ctx = ctx;
@@ -121,6 +122,42 @@ class SafeDiag {
             // null = no reply within 1.5 s; transport errors are thrown.
             return await this.diag.physical(addr, 0x22, data, 1500, replyTo(0x22, data), { maxRetries: 0 });
         } finally { this.busy = false; }
+    }
+    /** IHKA 22 D8DB for the window heaters. Read-only; never verifies a BDC DID. */
+    async readIhkaStatus() {
+        if (!this.online) return { ok: false, error: 'TASU unavailable' };
+        if (this.busy) return { ok: false, error: 'diagnostic channel busy' };
+        this.busy = true;
+        const data = [W.DID_STATUS >> 8, W.DID_STATUS & 255];
+        try {
+            const u = await this.diag.physical(W.IHKA, 0x22, data, 2300, W.acceptStatus,
+                { maxRetries: 0, callTimeoutMs: 2300, hardTimeoutMs: 3000 });
+            if (u && u[0] === 0x62 && u.length > 3)
+                return { ok: true, status: W.decodeStatus(Array.from(u).slice(3)), raw: bytes(u) };
+            return { ok: false, raw: u ? bytes(u) : 'Timeout', error: errorFor(u) };
+        } catch (e) { return { ok: false, raw: '', error: String(e.message || e) }; }
+        finally { this.busy = false; }
+    }
+    /** Virtual climate-panel button: 31 01 A126 KEY 01, then always KEY 00.
+     * Requires the AutoHeat opt-in. Returns the key states of the press reply. */
+    async pressIhkaKey(key) {
+        if (this.ctx.settings.get('autoEnabled') !== true) return { ok: false, error: 'Automatic heating disabled in Settings' };
+        if (!this.online) return { ok: false, error: 'TASU unavailable' };
+        if (this.busy) return { ok: false, error: 'diagnostic channel busy' };
+        if (![W.WINDOWS.rear.key, W.WINDOWS.front.key].includes(key)) throw new RangeError('Unsupported climate key');
+        this.busy = true;
+        const opts = { maxRetries: 0, callTimeoutMs: 2300, hardTimeoutMs: 3000 };
+        const send = pressed => this.diag.physical(W.IHKA, 0x31, W.pressRequest(key, pressed), 2300, W.acceptRoutine, opts);
+        let pressed = null, released = null, error = '';
+        try {
+            try { pressed = await send(true); } catch (e) { error = String(e.message || e); }
+            await new Promise(r => setTimeout(r, 250));
+            try { released = await send(false); } catch (e) { error = error || String(e.message || e); }
+        } finally { this.busy = false; }
+        const ok = !!(pressed && pressed[0] === 0x71);
+        const raw = 'press ' + (pressed ? bytes(pressed) : 'Timeout') + ' / release ' + (released ? bytes(released) : 'Timeout');
+        if (!ok) return { ok: false, raw, error: error || errorFor(pressed) };
+        return { ok: true, raw, keyStates: Array.from(pressed).slice(4) };
     }
     async write(data, label) {
         if (this.busy) { this.info = 'Diagnostics busy'; return; }
