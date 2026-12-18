@@ -26,7 +26,7 @@ mgu.run({
     async start(ctx) {
         const log = ctx.log;
         const ui = makeUi(G, kitCanvas);
-        const diagnostics = new Diagnostics(ctx.dataDir, ctx.spec && ctx.spec.version || '0.4.6');
+        const diagnostics = new Diagnostics(ctx.dataDir, ctx.spec && ctx.spec.version || '0.4.8');
         const record = (level, event, detail) => diagnostics.add(level, event, detail);
         const guard = new ParkedGuard();
         const links = new LinkStore(ctx.dataDir);
@@ -48,7 +48,8 @@ mgu.run({
                     try { if (await route.check(true)) return route.info.device; } catch (_) { /* reconnect below */ }
                     await route.release();
                 }
-                const device = await route.acquire(() => video.playing || !!video.resolving, carSocket.probeService);
+                const device = await route.acquire(() => video.playing || !!video.resolving,
+                    device => carSocket.probeService(device, undefined, 5000))   // SmartX may take seconds to open;
                 routeError = '';
                 return device;
             }).catch(e => { routeError = e.message; throw e; });
