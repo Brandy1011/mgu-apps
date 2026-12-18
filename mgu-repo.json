@@ -50,8 +50,8 @@
     {
       "id": "g21_ambient",
       "kind": "app",
-      "title": "G21 Ambient",
-      "version": "0.4.7",
+      "title": "Ambient Lighting",
+      "version": "0.4.8",
       "path": "apps/g21_ambient",
       "icon": "icon.png",
       "mguHmi": [
@@ -73,8 +73,8 @@
     {
       "id": "g21_wheelheat",
       "kind": "app",
-      "title": "G21 Heating Comfort",
-      "version": "0.6.0",
+      "title": "Heating Comfort",
+      "version": "0.6.1",
       "path": "apps/g21_wheelheat",
       "icon": "icon.png",
       "mguHmi": [
@@ -96,8 +96,8 @@
     {
       "id": "mgu_gamestation",
       "kind": "app",
-      "title": "MGU GameStation",
-      "version": "0.16.3",
+      "title": "Game Station",
+      "version": "0.16.4",
       "path": "apps/mgu_gamestation",
       "icon": "icon.png",
       "mguHmi": [
@@ -123,7 +123,7 @@
       "id": "mgu_video_hub",
       "kind": "app",
       "title": "MGU Video Hub",
-      "version": "0.4.5",
+      "version": "0.4.6",
       "path": "apps/mgu_video_hub",
       "icon": "icon.png",
       "mguHmi": [
@@ -274,7 +274,7 @@
       "id": "cluster_lyrics",
       "kind": "app",
       "title": "Cluster Lyrics",
-      "version": "0.1.5",
+      "version": "0.1.6",
       "path": "apps/cluster_lyrics",
       "icon": "icon.png",
       "mguHmi": [
@@ -296,7 +296,7 @@
       "id": "mgu_phone_terminal",
       "kind": "app",
       "title": "Phone Terminal",
-      "version": "0.1.7",
+      "version": "0.1.8",
       "path": "apps/mgu_phone_terminal",
       "icon": "icon.png",
       "mguHmi": [
@@ -329,7 +329,7 @@
       "id": "light_show",
       "kind": "app",
       "title": "Light Show",
-      "version": "0.4.9",
+      "version": "0.4.10",
       "path": "apps/light_show",
       "icon": "icon.png",
       "mguHmi": [
@@ -408,7 +408,7 @@
       "id": "light_flasher",
       "kind": "app",
       "title": "Light Flasher",
-      "version": "0.1.26",
+      "version": "0.1.27",
       "path": "apps/light_flasher",
       "icon": "icon.png",
       "mguHmi": [

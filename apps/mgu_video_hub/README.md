@@ -1,4 +1,4 @@
-# MGU Video Hub 0.4.5 (experimental)
+# MGU Video Hub 0.4.6 (experimental)
 
 An independent BMW iDrive 7 / MGU video app in `NamelsMissing/mgu-apps`.
 UI language: English. It never writes to vehicle control units.

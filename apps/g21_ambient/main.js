@@ -297,7 +297,7 @@ mgu.run({
         });
         const openExport = format => {
             try {
-                const report = QR.createReport(Object.assign(ctl.report(ctx.spec ? ctx.spec.version : '0.4.7'), { bmwColors: bmw.report() }), format);
+                const report = QR.createReport(Object.assign(ctl.report(ctx.spec ? ctx.spec.version : '0.4.8'), { bmwColors: bmw.report() }), format);
                 logExport = Object.assign(report, {page: 0, matrix: QR.matrix(report.pages[0])});
                 exportError = '';
             } catch (error) {

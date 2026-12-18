@@ -1,4 +1,4 @@
-# Light Show 0.4.9
+# Light Show 0.4.10
 
 Exterior light shows for BMW G-series cars with the iDrive 7 head unit (MGU), in the spirit of
 Bimmerlight: pick lights, pick an effect, start, from the BMW screen or from your phone.

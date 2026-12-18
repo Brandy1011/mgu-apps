@@ -128,7 +128,7 @@ routine in the default diagnostic session while driving.
 ## Install and enable
 
 1. Add `NamelsMissing/mgu-apps` to **MGU Store** and select the **main** branch.
-2. Install **G21 Heating Comfort** (`g21_wheelheat`).
+2. Install **Heating Comfort** (`g21_wheelheat`).
 3. Open the app and enable **Automatic heating on cold startup** in Settings.
 4. Adjust the temperature, duration and repeat-cycle settings.
 

@@ -2,7 +2,7 @@
   "id": "light_flasher",
   "title": "Light Flasher",
   "description": "Compact flash control, separate settings and service tools; automatic diagnostic reports.",
-  "version": "0.1.26",
+  "version": "0.1.27",
   "vendor": "custom",
   "loggingId": "OLF1",
   "iconGlyph": "LF",

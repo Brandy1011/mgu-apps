@@ -1,8 +1,8 @@
 {
   "id": "g21_wheelheat",
-  "title": "G21 Heating Comfort",
+  "title": "Heating Comfort",
   "description": "Automatic seat, steering-wheel and window heating with control-unit detection (BDC or seat modules), adjustable settings, manual controls, and diagnostic logs. Stable.",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "mguAppStartType": "autostart",
   "vendor": "G21 Offline Lab",
   "loggingId": "OAB2",
