@@ -1,7 +1,11 @@
-# MGU Video Hub 0.4.7 (experimental)
+# MGU Video Hub 0.4.8 (experimental)
 
 An independent BMW iDrive 7 / MGU video app in `NamelsMissing/mgu-apps`.
 UI language: English. It never writes to vehicle control units.
+
+## What changed in 0.4.8
+
+- **Sound on the car speakers connects.** With 0.4.7 (G31 log) the video played, but every sound attempt ended with `Car audio: ALSA endpoint: probe timed out`. Video Hub checked the SmartX port `CarLifeMedia_CF_48_STEREO` *before* asking AudioManager to connect CarLifeMedia, and that port does not answer until the source is connected. As in Game Station 0.16.5 (and Moonride), the source is now connected first and the port is checked afterwards; if the check fails, Video Hub disconnects its route and marks CarLifeMedia unavailable again before the next retry. The check may take up to 5 s (was 1.8 s).
 
 ## What changed in 0.4.7
 

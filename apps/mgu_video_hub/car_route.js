@@ -134,9 +134,14 @@ class AudioRoute {
         // Reject every occupied or transitional state and never restore another app's route.
         if (this.foreign(await this.links())) throw new Error('BMW audio source or front sink occupied');
         if (!allowed()) return null;
-        this.info.state = 'Checking ALSA endpoint';
-        await probe(pick.device);
-        if (!allowed()) return null;
+        // A dedicated endpoint is checked before it is routed. The shared CarLifeMedia port only answers once
+        // AudioManager has connected the source (as Moonride: connect, then open); probed before the connect it
+        // never answers (0.4.7 in a G31: 'probe timed out' every time). It is checked after the connect below.
+        if (!pick.shared) {
+            this.info.state = 'Checking ALSA endpoint';
+            await probe(pick.device);
+            if (!allowed()) return null;
+        }
         const before = await this.links();
         if (this.foreign(before)) throw new Error('BMW audio source or front sink occupied');
         if (!allowed()) return null;
@@ -153,7 +158,20 @@ class AudioRoute {
         this.owner = {id: response.mainConnectionID, source: source.sourceID, sink: sink.sinkID};
         this.info.connectionID = this.owner.id;
         for (let i = 0; i < 8 && allowed(); i++) {
-            if (await this.check(true)) return allowed() ? pick.device : null;
+            if (await this.check(true)) {
+                if (!allowed()) return null;
+                if (pick.shared) {
+                    this.info.state = 'Checking ALSA endpoint';
+                    try { await probe(pick.device); }
+                    catch (e) {                    // nothing of ours stays connected or marked available
+                        try { await this.release(); } catch (_) { /* reported by the next acquire */ }
+                        throw e;
+                    }
+                    if (!allowed()) return null;
+                    this.info.state = 'Connected';
+                }
+                return pick.device;
+            }
             if (i < 7) await this.wait(180);
         }
         if (allowed()) throw new Error('BMW Video Hub audio connection timed out');
