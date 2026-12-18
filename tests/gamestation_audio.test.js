@@ -298,8 +298,8 @@ async function checkCarLife() {
     const probed = [];
     assert.strictEqual(await route.acquire(allowed, async d => { probed.push(d); methods.push('probe'); }), CARLIFE_DEVICE);
     assert.deepStrictEqual(probed, ['plug:smartx:CarLifeMedia_CF_48_STEREO']);
-    // the CarLifeMedia port answers only once the source is connected (0.16.3 probed first and timed out)
-    assert.ok(methods.indexOf('probe') > methods.indexOf('connect'), 'probe after the connect');
+    // the endpoint is checked before anything is connected (0.16.3 to 0.17.1 waited for the helper's exit)
+    assert.ok(methods.indexOf('probe') >= 0 && methods.indexOf('probe') < methods.indexOf('connect'), 'probe before the connect');
     assert.deepStrictEqual(links.map(c => c.mainConnectionID), [9, 40], 'the leftover 287 link goes, CarPlay is left alone');
     assert.strictEqual(route.info.state, 'Connected');
     assert.ok(await route.check());
@@ -318,11 +318,32 @@ async function checkCarLife() {
     assert.strictEqual(await route.acquire(allowed, async () => {}), CARLIFE_DEVICE);
     await route.release();
 
-    // a failed probe (now after the connect) disconnects our route and leaves nothing marked available
+    // a failed probe connects nothing and leaves nothing marked available
+    const connects = methods.filter(m => m === 'connect').length;
     await rejects(route.acquire(allowed, async () => { throw Error('ALSA endpoint: probe timed out'); }), /probe timed out/);
+    assert.strictEqual(methods.filter(m => m === 'connect').length, connects, 'no connect after a failed probe');
     assert.strictEqual(marked, false);
     assert.ok(!route.owner);
-    assert.deepStrictEqual(links.map(c => c.mainConnectionID), [9], 'our connection is gone again');
+    assert.deepStrictEqual(links.map(c => c.mainConnectionID), [9], 'nothing of ours connected');
+
+    // AudioManager reports our link as disconnecting for a while (a busy head unit): release waits for it
+    await route.acquire(allowed, async () => {});
+    let slow = 5;
+    const plain = signals.call;
+    signals.call = async (p, method, args) => {
+        if (method === 'disconnect') {
+            methods.push(method);
+            const own = links.find(c => c.mainConnectionID === args.mainConnectionID);
+            own.connectionState = 'CS_DISCONNECTING';
+            return {amError: 'E_OK'};
+        }
+        if (method === 'getListMainConnections' && slow-- === 0) links = links.filter(c => c.connectionState !== 'CS_DISCONNECTING');
+        return plain(p, method, args);
+    };
+    await route.release();
+    assert.ok(!route.owner, 'released once AudioManager confirmed it');
+    assert.deepStrictEqual(links.map(c => c.mainConnectionID), [9]);
+    signals.call = plain;
     console.log('ok: CarLifeMedia route (as Moonride): mark available, sweep leftover, connect, release, no take-back');
 }
 async function checkRoutedOutput() {

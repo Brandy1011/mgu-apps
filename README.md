@@ -74,7 +74,7 @@ Version numbers below are those in the **main** store catalog. **Stable** is the
 
 | App | Version | Status | What it does |
 | --- | --- | --- | --- |
-| [**Game Station**](apps/mgu_gamestation/README.md) | **0.17.1** | Stable | Offline retro emulators with optional passenger play with a console overview (console pictures, freely arranged order), GPU fullscreen incl. absolute whole-screen mode, direct native video with fallback and catch-up frame pacing, game audio on the car speakers (CarLifeMedia route, as Moonride; elastic queue with rate control) or a paired phone, native NES/SNES/Game Boy/Mega Drive/Master System/Game Gear, experimental PlayStation, Nintendo DS (melonDS) and Nintendo 64 (software), box art, optional cluster/HUD mirror, iDrive or phone controls including phone-paired Bluetooth gamepads. Individual cores, performance and audio routes may still need vehicle validation. |
+| [**Game Station**](apps/mgu_gamestation/README.md) | **0.17.2** | Stable | Offline retro emulators with optional passenger play with a console overview (console pictures, freely arranged order), GPU fullscreen incl. absolute whole-screen mode, direct native video with fallback and catch-up frame pacing, game audio on the car speakers (CarLifeMedia route, as Moonride; elastic queue with rate control) or a paired phone, native NES/SNES/Game Boy/Mega Drive/Master System/Game Gear, experimental PlayStation, Nintendo DS (melonDS) and Nintendo 64 (software), box art, optional cluster/HUD mirror, iDrive or phone controls including phone-paired Bluetooth gamepads. Individual cores, performance and audio routes may still need vehicle validation. |
 | [**Video Hub**](apps/mgu_video_hub/README.md) | **0.4.7** | Experimental | Local videos and YouTube links with Store-installed FFmpeg and yt-dlp (integrated QuickJS-ng), sound on the car speakers (CarLifeMedia via `mgu-gamestation-audio`), sound only while driving (picture off), optional playback on the central display while driving, optionally mirrored to the instrument cluster and HUD while parked (needs cluster-render); web video needs internet. |
 
 ### Sound
@@ -107,7 +107,7 @@ The same [store catalog](mgu-repo.json) lists **14 apps** and **12 native helper
 | --- | --- | --- |
 | `mgu-equalizer-dsp` | **0.4.2** | Equalizer DSP, Video Hub, Active Sound (CarPlay mix) and Audio Diagnostics (beta) |
 | `mgu-game-net` | **0.1.0** | GameStation phone controllers |
-| `mgu-gamestation-audio` | **0.4.0** | GameStation and Video Hub PCM output service (nobody + `mgu_alsa`) into the car speakers' SmartX endpoint, with an elastic queue, silence through gaps and dynamic rate control |
+| `mgu-gamestation-audio` | **0.4.1** | GameStation and Video Hub PCM output service (nobody + `mgu_alsa`) into the car speakers' SmartX endpoint, with an elastic queue, silence through gaps and dynamic rate control; ends at once after closing the endpoint |
 | `mgu-gamestation-retro` | **0.6.1** | On-demand GameStation native cartridge and disc cores, including melonDS, ParaLLEl N64, Supafaust, Gambatte, BlastEm and threaded direct video |
 | `mgu-gif-net` | **0.1.0** | GIF Home phone management |
 | `mgu-light-net` | **0.1.0** | Light Show phone remote |

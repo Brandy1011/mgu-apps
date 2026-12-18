@@ -871,7 +871,7 @@ mgu.run({
                 ['Audio output', d.backend + ' / ' + d.state],
                 ['Phone sound', d.phone.listening ? 'On / ' + d.phone.sent + ' frames sent / ' + d.phone.drops + ' dropped' : 'Off (tap Sound on a paired phone)'],
                 ['BMW source', route.source ? route.source + ' / ID ' + route.sourceID + (route.device ? ' / ' + route.device : '') : 'Not yet discovered'],
-                ['Audio service', require('./audio_socket').serviceUp() ? 'mgu-gamestation-audio running' : 'Not running (Store tool mgu-gamestation-audio 0.4.0)'],
+                ['Audio service', require('./audio_socket').serviceUp() ? 'mgu-gamestation-audio running' : 'Not running (Store tool mgu-gamestation-audio 0.4.1)'],
                 ['BMW sink', route.sink ? route.sink + ' / ID ' + route.sinkID : '-'],
                 ['Connection', route.state + (route.connectionID ? ' / ID ' + route.connectionID : '')],
                 ['ALSA endpoint', d.device || '-'],

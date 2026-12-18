@@ -1,7 +1,7 @@
 {
   "id": "mgu-gamestation-audio",
   "kind": "tool",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "title": "GameStation PCM Output",
   "description": "48 kHz stereo PCM for GameStation into the car speakers: a small service (nobody, group mgu_alsa) plays into the SmartX endpoint GameStation routes with AudioManager (CarLifeMedia, as Moonride does), with an elastic queue (silence through gaps, small rate correction, no underruns) and endpoint probe",
   "mguHmi": [

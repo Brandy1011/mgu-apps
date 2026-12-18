@@ -1,6 +1,6 @@
 'use strict';
 
-const {spawn, execFile} = require('child_process');
+const {spawn} = require('child_process');
 const fs = require('fs');
 const path = require('path');
 
@@ -26,7 +26,7 @@ const MAX_PENDING = RATE * 4 / 25;
 // over the controller WebSocket. Auto plays through the car's speakers instead (audio_route.js).
 const PHONE_RATE = 24000;
 const {readFrontSource} = require('./audio_route');
-const {serviceUp, spawnService, probeService} = require('./audio_socket');
+const {serviceUp, spawnService, probeService, probeChild} = require('./audio_socket');
 
 // Core rate -> 48 kHz with cubic (Catmull-Rom) interpolation instead of linear: less dull and fewer mirror
 // tones (a 10 kHz tone from a 32 kHz core lost about 3 dB before). It reads two samples on each side, so the
@@ -115,11 +115,8 @@ class AudioOutput {
         // runs as the app's own child (works only for endpoints the app's uid may open).
         this.spawn = opts.spawn || ((command, args, o) => serviceUp() ? spawnService('play', args[0]) : spawn(command, args, o));
         this.command = opts.command || HELPER;
-        this.probe = opts.probe || (device => serviceUp() ? probeService(device, undefined, PROBE_MS) : new Promise((resolve, reject) => {
-            execFile(this.command, ['--probe', device], {timeout: PROBE_MS, killSignal: 'SIGKILL', maxBuffer: 4096},
-                (error, _, stderr) => error ? reject(new Error('ALSA endpoint: ' +
-                    (String(stderr || '').trim().slice(-200) || error.message))) : resolve());
-        }));
+        this.probe = opts.probe || (device => serviceUp() ? probeService(device, undefined, PROBE_MS) :
+            probeChild(spawn(this.command, ['--probe', device], {stdio: ['ignore', 'pipe', 'pipe']}), PROBE_MS));
         this.now = opts.now || Date.now;
         this.onError = opts.onError || (() => {});
         this.converter = new PcmConverter();

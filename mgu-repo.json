@@ -97,7 +97,7 @@
       "id": "mgu_gamestation",
       "kind": "app",
       "title": "Game Station",
-      "version": "0.17.1",
+      "version": "0.17.2",
       "path": "apps/mgu_gamestation",
       "icon": "icon.png",
       "mguHmi": [
@@ -107,7 +107,7 @@
         "mgu-render": "0.6.25",
         "mgu-inputgate": "1.0.0",
         "mgu-game-net": "0.1.0",
-        "mgu-gamestation-audio": "0.4.0",
+        "mgu-gamestation-audio": "0.4.1",
         "mgu-gamestation-retro": "0.6.1"
       },
       "build": {
@@ -198,7 +198,7 @@
       "id": "mgu-gamestation-audio",
       "kind": "tool",
       "title": "GameStation PCM Output",
-      "version": "0.4.0",
+      "version": "0.4.1",
       "path": "native/gamestation-audio",
       "mguHmi": [
         "ID7"

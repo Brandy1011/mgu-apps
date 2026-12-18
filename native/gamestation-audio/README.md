@@ -1,4 +1,7 @@
-# GameStation PCM Output 0.4.0
+# GameStation PCM Output 0.4.1
+
+0.4.1 ends the helper at once after it has closed the endpoint. On an MGU each run (`--probe` or play) took 10 s longer than needed when started by the service: the SmartX plugin loads BMW's logging library (`libdlt.so.2`), whose user FIFO directory `/run/dlt-files` the user `nobody` cannot use, and its exit handler then retries for 10 s (main thread in `exit()` → `libdlt`, second thread `dlt_segmented`). The helper now flushes its output and calls `_exit()` after `snd_pcm_close()`, without exit handlers and without `dlclose()`. Nothing else changed. GameStation 0.17.2 also no longer waits for the exit: its endpoint check succeeds at the first status line.
+
 
 0.4.0 rewrites the helper's playback loop; protocol, service, endpoints and status keys stay, so GameStation 0.17.0 and Video Hub 0.4.6 work with it unchanged (and better). Before, each block went straight into the 64 ms ALSA buffer, anything beyond 40 ms per read or beyond the free room was dropped, and the helper quit after 160 ms without input, so every hiccup in the app meant a new SmartX connection. Now:
 

@@ -46,18 +46,47 @@ function spawnService(cmd, device, socketPath) {
     return child;
 }
 
-/** --probe through the service: resolves when the endpoint negotiates 48 kHz stereo S16_LE. */
-function probeService(device, socketPath, timeout) {
+/** A helper status line: the endpoint is open and negotiated 48 kHz stereo S16_LE. */
+function isStatus(line) {
+    let v = null;
+    try { v = JSON.parse(line); } catch (_) { return false; }
+    return !!v && Number.isSafeInteger(v.bufferFrames) && v.bufferFrames > 0 &&
+        Number.isSafeInteger(v.periodFrames) && v.periodFrames > 0;
+}
+
+/**
+ * --probe: resolves at the helper's first status line, not at its exit. The helper reports after the
+ * endpoint negotiated and closes it right after; as nobody (the service) the SmartX plugin's logging library
+ * (libdlt) then kept the process alive for another 10 s (PCM Output 0.4.0 and older), longer than any probe
+ * timeout: every probe on the car 'timed out' although the endpoint worked. An exit code 0 still counts.
+ */
+function probeChild(child, timeout) {
     return new Promise((resolve, reject) => {
-        const child = spawnService('probe', device, socketPath);
-        let err = '', settled = false;
-        const end = (e) => { if (settled) return; settled = true; clearTimeout(timer); child.kill(); e ? reject(e) : resolve(); };
-        const timer = setTimeout(() => end(new Error('ALSA endpoint: probe timed out')), timeout || 1800);
-        child.stdout.resume();
-        child.stderr.on('data', d => { err += String(d); });
-        child.on('error', e => end(e));
+        let err = '', out = '', settled = false;
+        const end = (e, signal) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            // SIGTERM only asks the helper to finish (it closes the endpoint itself); a stuck one gets SIGKILL
+            try { child.kill(signal || 'SIGTERM'); } catch (_) { /* gone */ }
+            e ? reject(e) : resolve();
+        };
+        const timer = setTimeout(() => end(new Error('ALSA endpoint: probe timed out'), 'SIGKILL'), timeout || 1800);
+        child.stdout.on('data', d => {
+            out = (out + String(d)).slice(-8192);
+            const lines = out.split('\n');
+            out = lines.pop();
+            if (lines.some(isStatus)) end(null);
+        });
+        child.stderr.on('data', d => { err = (err + String(d)).slice(-1024); });
+        child.on('error', e => end(e, 'SIGKILL'));
         child.on('close', code => end(code === 0 ? null : new Error('ALSA endpoint: ' + (err.trim().slice(-200) || 'exit ' + code))));
     });
 }
 
-module.exports = {SOCKET, serviceUp, spawnService, probeService};
+/** --probe through the service. */
+function probeService(device, socketPath, timeout) {
+    return probeChild(spawnService('probe', device, socketPath), timeout);
+}
+
+module.exports = {SOCKET, serviceUp, spawnService, probeService, probeChild, isStatus};

@@ -486,6 +486,11 @@ done:
         alsa.drop(pcm);
         alsa.close(pcm);
     }
-    if (alsa.library) dlclose(alsa.library);
-    return status;
+    /* The SmartX plugin brings BMW's logging library (libdlt). As nobody (the service) it cannot reach the
+     * DLT daemon (/run/dlt-files belongs to sin_dlt), and its exit handler then retries for 10 s before the
+     * process ends (seen on a G-series MGU: every probe took 10 s, GameStation gave up after 5 s). The
+     * stream is closed at this point: leave without exit handlers, and without dlclose, which can run them. */
+    fflush(stdout);
+    fflush(stderr);
+    _exit(status);
 }

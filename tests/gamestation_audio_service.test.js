@@ -5,14 +5,17 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const {spawn} = require('child_process');
 const {serve, DEVICES} = require('../native/gamestation-audio/server');
-const {spawnService, probeService, serviceUp} = require('../apps/mgu_gamestation/audio_socket');
+const {spawnService, probeService, probeChild, serviceUp} = require('../apps/mgu_gamestation/audio_socket');
 const {AudioOutput} = require('../apps/mgu_gamestation/audio');
 
 const HELPER = path.join(__dirname, '../native/gamestation-audio/mgu-gamestation-audio');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gs-audio-svc-'));
 const sock = path.join(dir, 'pcm.sock');
 const quiet = {log() {}, error() {}};
+const rejects = (promise, pattern) => promise.then(() => { throw new Error('expected a rejection: ' + pattern); },
+    e => assert.ok(pattern.test(e.message), e.message));
 
 async function main() {
     assert.deepStrictEqual(DEVICES.filter(d => /carlife/i.test(d)), ['plug:smartx:CarLifeMedia_CF_48_STEREO', 'smartx:CarLifeMedia_CF_48_STEREO']);
@@ -34,6 +37,27 @@ async function main() {
         let refused = null;
         try { await probeService('smartx:CarPlayMain_CF_48_STEREO', sock); } catch (e) { refused = e.message; }
         assert.ok(/Refused/.test(refused), 'other endpoints are refused by the service: ' + refused);
+
+        // On the car the helper reports in ~50 ms but, as nobody, libdlt's exit handler kept 0.4.0 alive for
+        // 10 s: the probe must succeed at the status line, not wait for the exit (0.17.1: 'probe timed out').
+        const lingering = path.join(dir, 'lingering-helper');
+        fs.writeFileSync(lingering, '#!/bin/sh\ntrap "" TERM\necho \'{"bufferFrames":3072,"periodFrames":1024}\'\nsleep 2\n', {mode: 0o755});
+        const slowSock = path.join(dir, 'slow.sock');
+        const slow = serve({socket: slowSock, helper: lingering, log: quiet, devices: DEVICES});
+        await new Promise(resolve => slow.on('listening', resolve));
+        try {
+            const t = Date.now();
+            await probeService('plug:smartx:CarLifeMedia_CF_48_STEREO', slowSock, 1000);
+            assert.ok(Date.now() - t < 900, 'probe done at the status line: ' + (Date.now() - t) + ' ms');
+        } finally { slow.close(); }
+        // a direct child the same way; one that only fails or says nothing is still refused
+        let t = Date.now();
+        await probeChild(spawn('sh', ['-c', 'echo \'{"bufferFrames":3072,"periodFrames":1024}\'; exec sleep 5']), 1000);
+        assert.ok(Date.now() - t < 900, 'direct probe done at the status line');
+        await rejects(probeChild(spawn('sh', ['-c', 'echo "ALSA open: No such device" >&2; exit 1']), 1000), /No such device/);
+        t = Date.now();
+        await rejects(probeChild(spawn('sh', ['-c', 'echo "{}"; exec sleep 5']), 300), /probe timed out/);
+        assert.ok(Date.now() - t < 900, 'a silent helper times out');
 
         // the adapter through AudioOutput, legacy path with device "null": status lines arrive, PCM is written
         let child = null;

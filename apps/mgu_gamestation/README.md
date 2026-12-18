@@ -1,10 +1,20 @@
-# Game Station 0.17.1
+# Game Station 0.17.2
 
 GameStation runs retro games offline on BMW iDrive 7 with the MGU Node.js 8 OAP runtime. The BMW screen renders the games. The app-menu icon uses 98 × 81 visible artwork centred in its 140 × 140 transparent canvas. Phones provide controls and ROM management over the car's local Wi-Fi. Bring your own legally obtained ROMs.
 
 ## Passenger play while moving
 
 Enable **Settings → Passenger play while moving (phone)** to let passengers continue playing on the centre display with a paired phone or a gamepad connected to that phone. The option defaults to off. While moving, the app temporarily switches iDrive gameplay to phone input and restores your controller setup once parked. The centre display and phone show the passenger-play status. Cluster and HUD mirroring, speaker and GPU tests, and manual save-state controls stay parked-only. A missing, invalid or stale speed signal pauses the game in either mode.
+
+## New in 0.17.2: car sound no longer fails at the endpoint check
+
+GameStation 0.17.2 requires **GameStation PCM Output 0.4.1**. Since 0.16.3 every attempt ended with `audio: ALSA endpoint: probe timed out` and then `GameStation route release unconfirmed`, and after the second attempt the sound stayed off. Measured on an MGU over the bridge, the SmartX endpoint `CarLifeMedia_CF_48_STEREO` was never the problem: the helper opened and negotiated it in about 50 ms, with or without a connected route. Afterwards the helper process stayed alive for another 10 s: the SmartX plugin brings BMW's logging library (DLT), which the service user `nobody` cannot reach, and at exit it retries for 10 s. GameStation waited for that exit and gave up after 5 s.
+
+- **The endpoint check ends at the helper's status line**, not at its exit. This already works with PCM Output 0.4.0.
+- **PCM Output 0.4.1 ends at once** after it has closed the endpoint (it skips the logging library's exit handler), so no helper lingers for 10 s after a probe or after a game.
+- **The endpoint is checked again before the route is connected**, so a failing check never takes the speakers from the radio. 0.16.5 had moved the check behind the connect because of the same timeout.
+- **Releasing the route waits up to 3 s** for AudioManager to confirm the disconnect (was 360 ms). The head unit was very busy during the test (load average about 38), and the disconnect was reported as unconfirmed.
+- Not yet confirmed in a car: the sound itself through the connected CarLifeMedia route. If it stays silent, the log now gets past the check and shows the next step (`audio: ALSA device opened in … ms`, **Diagnostics → Audio diagnostics**).
 
 ## New in 0.17.1: sound engine overhauled
 

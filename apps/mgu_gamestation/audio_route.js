@@ -19,6 +19,7 @@ const CANDIDATES = [
     {source: 'CarLifeMedia', device: CARLIFE_DEVICE, shared: true},
 ];
 const TIMEOUT = 1800;
+const RELEASE_TRIES = 12, RELEASE_WAIT = 250;
 const ok = r => r && (r.amError === 'E_OK' || r.amError === 0);
 const id = n => Number.isInteger(n) && n > 0 && n <= 65535;
 const linkId = c => c.mainConnectionID === undefined ? c.connectionID : c.mainConnectionID;
@@ -137,14 +138,12 @@ class AudioRoute {
         // Reject every occupied or transitional state and never restore another app's route.
         if (this.foreign(await this.links())) throw new Error('BMW audio source or front sink occupied');
         if (!allowed()) return null;
-        // A dedicated endpoint is checked before it is routed. The shared CarLifeMedia port only comes up
-        // once AudioManager has connected the source (as Moonride does it: connect, then open): probed before
-        // the connect it never answers (0.16.3 on a G20: 'probe timed out' every time). It is checked below.
-        if (!pick.shared) {
-            this.info.state = 'Checking ALSA endpoint';
-            await probe(pick.device);
-            if (!allowed()) return null;
-        }
+        // The endpoint is checked before anything is routed: CarLifeMedia's port opens and negotiates without a
+        // connection too (measured on an MGU: 51 ms). 0.16.3 to 0.17.1 waited for the helper's exit instead, which
+        // the SmartX plugin's logging library delays by 10 s as nobody: every probe 'timed out'.
+        this.info.state = 'Checking ALSA endpoint';
+        await probe(pick.device);
+        if (!allowed()) return null;
         const before = await this.links();
         if (this.foreign(before)) throw new Error('BMW audio source or front sink occupied');
         if (!allowed()) return null;
@@ -161,20 +160,7 @@ class AudioRoute {
         this.owner = {id: response.mainConnectionID, source: source.sourceID, sink: sink.sinkID};
         this.info.connectionID = this.owner.id;
         for (let i = 0; i < 8 && allowed(); i++) {
-            if (await this.check(true)) {
-                if (!allowed()) return null;
-                if (pick.shared) {
-                    this.info.state = 'Checking ALSA endpoint';
-                    try { await probe(pick.device); }
-                    catch (e) {                    // nothing of ours stays connected or marked available
-                        try { await this.release(); } catch (_) { /* reported by the next acquire */ }
-                        throw e;
-                    }
-                    if (!allowed()) return null;
-                    this.info.state = 'Connected';
-                }
-                return pick.device;
-            }
+            if (await this.check(true)) return allowed() ? pick.device : null;
             if (i < 7) await this.wait(180);
         }
         if (allowed()) throw new Error('BMW GameStation audio connection timed out');
@@ -199,10 +185,11 @@ class AudioRoute {
         if ((await this.links()).some(c => this.matches(c) && live(c))) {
             const reply = await this.signals.call(this.proxy, 'disconnect', {mainConnectionID: id}, TIMEOUT);
             if (!ok(reply)) throw new Error('GameStation route disconnect refused');
-            for (let i = 0; i < 3; i++) {
+            // AudioManager can take a while under load (CS_DISCONNECTING): 0.17.1 gave up after 360 ms
+            for (let i = 0; i < RELEASE_TRIES; i++) {
                 if (!(await this.links()).some(c => this.matches(c) && live(c))) break;
-                if (i === 2) throw new Error('GameStation route release unconfirmed');
-                await this.wait(120);
+                if (i === RELEASE_TRIES - 1) throw new Error('GameStation route release unconfirmed');
+                await this.wait(RELEASE_WAIT);
             }
         }
         this.owner = null;
