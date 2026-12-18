@@ -231,8 +231,9 @@
       "id": "gif_home",
       "kind": "app",
       "title": "GIF Home",
-      "version": "0.4.0",
+      "version": "0.4.1",
       "path": "apps/gif_home",
+      "icon": "icon.png",
       "mguHmi": [
         "ID7"
       ],

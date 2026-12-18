@@ -66,7 +66,7 @@ Version numbers below are those in the **main** store catalog. **Stable** is the
 
 | App | Version | Status | What it does |
 | --- | --- | --- | --- |
-| [**GIF Home**](apps/gif_home/README.md) | **0.4.0** | Stable | Animated iDrive home widget with a local GIF library, phone management, groups and playlists. |
+| [**GIF Home**](apps/gif_home/README.md) | **0.4.1** | Stable | Animated iDrive home widget with a local GIF library, phone management, groups and playlists. |
 | [**Custom Cluster**](apps/custom_cluster/README.md) | **0.8.1** | Experimental | Alternative KOMBI layouts including Live Cockpit and 6WB, ambient-light and drive-mode colours, live preview, smooth gauges and optional map window or full black backdrop. Manual tests require P; optional automatic driving mode remains unverified on the vehicle. Stale speed/RPM data or display loss releases owned layers; the start-up intro remains disabled after a reported KOMBI restart. Central Check Control pop-up visibility is unverified; use only while safely parked. |
 | [**Cluster Lyrics**](apps/cluster_lyrics/README.md) | **0.1.6** | Stable | Spotify lyrics on the iDrive screen, optionally in the cluster map region, including an overlay mode with Waze visible. The app supports background startup; display and lyric availability depend on Spotify data and network access. |
 
