@@ -307,7 +307,7 @@ mgu.run({
             fpsFrames += ran;
             if (session.paused && running) {
                 running = false;
-                releasePlay();
+                releasePlay(session.reason === 'user');
                 log.warn('[GameStation] ' + session.reason + ': ' + session.detail);
             }
             if (running && emulationTimer === null) {
@@ -325,8 +325,11 @@ mgu.run({
             if (ctx.controller) ctx.controller.grab(want);
             log.info('[GameStation] iDrive input ' + (want ? 'captured' : 'released') + ' mode=' + mode());
         }
-        function releasePlay() {
-            audio.stop();
+        /** Input and the emulation timer go; the sound route and stream stay for a while after a pause (`keepSound`),
+         * so the sound is back at once on resume, and go at once when the game ends or GameStation leaves the screen. */
+        function releasePlay(keepSound) {
+            if (keepSound) audio.hold();
+            else audio.stop();
             clearTimeout(emulationTimer);
             emulationTimer = null;
             touch.down = false;
@@ -374,7 +377,7 @@ mgu.run({
             if (gameMenu && running) {
                 running = false;
                 session.hold();
-                releasePlay();
+                releasePlay(true);
                 session.save();
             }
         }
@@ -449,7 +452,7 @@ mgu.run({
                         next.hasSave = !!byId[kind].coreSaves || !!game.sram();
                         fpsFrames++;
                         if (block && !next.paused) audio.write(block);
-                        if (next.paused) { running = false; releasePlay(); }
+                        if (next.paused) { running = false; releasePlay(next.reason === 'user'); }
                     },
                     onError: message => {
                         if (!next || session !== next) return;
@@ -512,7 +515,7 @@ mgu.run({
             }
             session.toggle();
             gameMenu = session.paused && displayMode !== 'standard';
-            if (session.paused) { running = false; releasePlay(); }
+            if (session.paused) { running = false; releasePlay(true); }
         }
 
         /* ---------------- pages ---------------- */
@@ -526,7 +529,7 @@ mgu.run({
             if (next !== PAGE.PLAY) gameMenu = false;
             if (next !== PAGE.DIAG) { audioPage = false; metricsPage = 0; }
             if (ctx.ui.text) ctx.ui.text('BTN_ACTION', next === PAGE.PLAY && displayMode !== 'standard' ? 'Game menu' : 'Play / Back');
-            if (leaving) { running = false; session.hold(); releasePlay(); }
+            if (leaving) { running = false; session.hold(); releasePlay(true); }
             if (next === PAGE.GAMES) refreshCounts();
         }
         /** The console cards in the order shown: the arranged one, or consoles with games first. */
@@ -570,7 +573,7 @@ mgu.run({
                 else {
                     session.game.loadState(library.loadState(session.kind, session.romHash, slot));
                     session.pause('user');
-                    releasePlay();
+                    releasePlay(true);
                 }
                 say((store ? 'Saved slot ' : 'Loaded slot ') + slot + '.');
             } catch (e) {
@@ -724,6 +727,8 @@ mgu.run({
                 releasePlay();
                 session.save();
             }
+            // Off screen or no longer allowed: a sound route held through a pause goes at once (the radio returns).
+            if (audio.holding() && (!inFront() || !gameAllowed())) audio.stop();
             syncIDriveCapture();
         };
         if (ctx.ui.onFocus) ctx.ui.onFocus(checkSafety);
@@ -866,7 +871,7 @@ mgu.run({
                 ['Audio output', d.backend + ' / ' + d.state],
                 ['Phone sound', d.phone.listening ? 'On / ' + d.phone.sent + ' frames sent / ' + d.phone.drops + ' dropped' : 'Off (tap Sound on a paired phone)'],
                 ['BMW source', route.source ? route.source + ' / ID ' + route.sourceID + (route.device ? ' / ' + route.device : '') : 'Not yet discovered'],
-                ['Audio service', require('./audio_socket').serviceUp() ? 'mgu-gamestation-audio running' : 'Not running (Store tool mgu-gamestation-audio 0.3.1)'],
+                ['Audio service', require('./audio_socket').serviceUp() ? 'mgu-gamestation-audio running' : 'Not running (Store tool mgu-gamestation-audio 0.4.0)'],
                 ['BMW sink', route.sink ? route.sink + ' / ID ' + route.sinkID : '-'],
                 ['Connection', route.state + (route.connectionID ? ' / ID ' + route.connectionID : '')],
                 ['ALSA endpoint', d.device || '-'],
@@ -876,6 +881,10 @@ mgu.run({
                 ['ALSA queue', d.deviceMs === null ? d.targetMs + ' ms requested' :
                     d.deviceMs.toFixed(1) + ' ms pending / ' + d.bufferMs.toFixed(1) + ' ms buffer / ' + d.periodMs.toFixed(1) + ' ms period'],
                 ['PCM interruptions', d.underruns + ' underruns / ' + d.droppedFrames + ' dropped samples'],
+                ['Elastic queue', d.queueMs === null ? (d.held ? 'Held during pause' : 'Helper before 0.4.0 or idle') :
+                    d.queueMs.toFixed(0) + ' + ' + (d.deviceMs || 0).toFixed(0) + ' ms of ' + d.latencyTargetMs.toFixed(0) + ' ms / ' +
+                    (d.ratePpm > 0 ? '+' : '') + d.ratePpm + ' ppm / ' + d.helperState + (d.held ? ' / held' : '')],
+                ['Gaps bridged', d.starved === null ? '-' : d.starved + ' / ' + (d.silenceMs / 1000).toFixed(1) + ' s silence / ' + d.restarts + ' restarts'],
                 ['Last audio error', d.error || 'None'],
                 ['Test signal', tone || toneResult ? '960 samples generated / ' + stream.blocks + ' blocks queued' : 'Not started'],
                 ['Test ALSA device', stream.opened ? 'Opened' : 'Unconfirmed'],

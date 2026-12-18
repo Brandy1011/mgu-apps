@@ -85,11 +85,22 @@ async function main() {
         assert.strictEqual(outs.length, 2, 'a broken service connection is made again');
         const dec4 = spawned[spawned.length - 1];
         assert.strictEqual(dec4.args[dec4.args.indexOf('-ss') + 1], '41', 'from where the video is by then');
+        // Paused for long (the helper ends after 30 s without PCM): the retry waits for Resume, no sound in the pause.
+        b4.pause();
+        outs[1].emit('close', 1);
+        await new Promise(r => setTimeout(r, 80));
+        assert.strictEqual(outs.length, 2, 'no sound starts during a pause');
+        b4.position = 52;
+        b4.pause();
+        await new Promise(r => setTimeout(r, 20));
+        assert.strictEqual(outs.length, 3, 'the sound comes back with Resume');
+        const dec5 = spawned[spawned.length - 1];
+        assert.strictEqual(dec5.args[dec5.args.indexOf('-ss') + 1], '52');
         b4.stop();
         const n = calls;
         await new Promise(r => setTimeout(r, 80));
         assert.strictEqual(calls, n, 'nothing is retried after Stop');
-        console.log('Video Hub car audio tests passed: CarLifeMedia via service, sync start, pause without closing, failures as warnings, retries until the sound plays');
+        console.log('Video Hub car audio tests passed: CarLifeMedia via service, sync start, pause without closing, failures as warnings, retries until the sound plays, not into a pause');
     } finally { cp.spawn = original; bridge.dispose(); }
 }
 main().catch((e) => { console.error(e.stack); process.exit(1); });

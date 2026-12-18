@@ -395,6 +395,8 @@ class VideoBridge {
         this.warning = '';
         Promise.resolve().then(() => this.opts.carSink()).then(device => {
             if (gen !== this.generation || !this.playing || !device) return;
+            // Paused meanwhile: the sound starts with Resume, not into the pause.
+            if (this.paused) { this.carResume = { input, gen }; return; }
             const spawnCar = this.opts.spawnCar || require('./car_socket').spawnService;
             this._startAudio(input, this.position, {rate:48000, output:() => { const c = spawnCar('play', device); c.service = true; return c; }});
             if (this.audioOut) { this.carRetries = 0; this.warning = ''; }
@@ -417,6 +419,7 @@ class VideoBridge {
         this.carRetry = setTimeout(() => {
             this.carRetry = null;
             if (gen !== this.generation || !this.playing || this.audioOut) return;
+            if (this.paused) { this.carResume = { input, gen }; return; }   // again with Resume, not into the pause
             this.event('INFO', 'audio.car_retry', 'attempt=' + n);
             this._startCarAudio(input, gen);
         }, Math.min(delay, 15000));
@@ -524,6 +527,9 @@ class VideoBridge {
             this.status = 'Paused';
         } else {
             this.status = this.audioOnly ? 'Sound only' : 'Playing'; this.due = 0;
+            const resume = this.carResume;
+            this.carResume = null;
+            if (resume && resume.gen === this.generation && this.playing && !this.audioOut) this._startCarAudio(resume.input, resume.gen);
             if (this.queue.length) this._schedule();
             else if (this.decoderDone) this._finish();
         }

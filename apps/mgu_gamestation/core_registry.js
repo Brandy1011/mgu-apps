@@ -66,7 +66,7 @@ function preferNative(kind, js) {
                 fs.accessSync(path.join(path.dirname(helper), native + '.so'), fs.constants.R_OK);
                 // Master System / Game Gear: BlastEm tells them apart by the name's extension; its pad buttons
                 // are mapped for the Sega 8-bit pads, and a copier header goes.
-                if (sega && !retro.helperIs060OrLater(helper)) throw new Error('Retro Cores before 0.6.0 show no cropped SMS/GG picture');
+                if (sega && !retro.helperCapabilities(helper).includes('md-sms-gg')) throw new Error('Retro Cores before 0.6.1 show no cropped SMS/GG picture');
                 const rom = sega && bytes.length % 8192 === 512 ? bytes.subarray(512) : bytes;
                 return new retro.RetroGame(native, rom, paint, sega ? Object.assign({}, opts, {pad: kind}) : opts);
             } catch (_) { /* optional native component absent or unavailable */ }

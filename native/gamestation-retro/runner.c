@@ -510,6 +510,12 @@ static int rom_file(const uint8_t *rom, size_t size, char *path, size_t capacity
 
 int main(int argc, char **argv)
 {
+    // The app asks what this worker understands (component.json is not installed with it). Workers before
+    // 0.6.1 exit 2 without output here.
+    if (argc == 2 && !strcmp(argv[1], "--capabilities")) {
+        puts("skip-video md-sms-gg");
+        return 0;
+    }
     if (argc != 3 && argc != 4) return 2;
     int output = dup(STDOUT_FILENO);
     if (output < 0 || dup2(STDERR_FILENO, STDOUT_FILENO) < 0) return 2;

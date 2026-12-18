@@ -7,7 +7,7 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const {RetroGame, helperIs060OrLater, mask, SKIP_VIDEO, MAX_SKIP} = require('../apps/mgu_gamestation/retro_core');
+const {RetroGame, helperCapabilities, helperCanSkip, mask, SKIP_VIDEO, MAX_SKIP} = require('../apps/mgu_gamestation/retro_core');
 
 const CHILD = `#!/usr/bin/env node
 'use strict';
@@ -68,15 +68,22 @@ function run(dir, opts) {
 async function test() {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gs-pacing-'));
     try {
-        // The component.json next to the helper says whether it understands frames without a picture.
-        const version = v => { fs.writeFileSync(path.join(dir, 'component.json'), JSON.stringify({version: v})); return helperIs060OrLater(path.join(dir, 'x')); };
-        assert.strictEqual(version('0.5.1'), false);
-        assert.strictEqual(version('0.6.0'), true);
-        assert.strictEqual(version('1.0.0'), true);
-        fs.unlinkSync(path.join(dir, 'component.json'));
-        assert.strictEqual(helperIs060OrLater(path.join(dir, 'x')), false, 'no component.json: old helper');
-        assert.strictEqual(helperIs060OrLater(path.join(__dirname, '../native/gamestation-retro/mgu-gamestation-retro')), true,
-            'the bundled helper is 0.6.0 or later');
+        // The helper itself says what it understands (`--capabilities`); component.json is not installed with it.
+        const fake = (name, body) => { const file = path.join(dir, name); fs.writeFileSync(file, '#!/bin/sh\n' + body + '\n', {mode: 0o755}); return file; };
+        const old = fake('old-helper', '[ "$#" -eq 3 ] || exit 2');
+        const capable = fake('new-helper', '[ "$1" = --capabilities ] && echo "skip-video md-sms-gg" && exit 0; exit 2');
+        assert.deepStrictEqual(helperCapabilities(old), [], 'an old helper exits 2 without output');
+        assert.strictEqual(helperCanSkip(old), false);
+        assert.deepStrictEqual(helperCapabilities(capable), ['skip-video', 'md-sms-gg']);
+        assert.strictEqual(helperCanSkip(capable), true);
+        assert.strictEqual(helperCanSkip(path.join(dir, 'missing')), false, 'no helper, no capabilities');
+        const bundled = path.join(__dirname, '../native/gamestation-retro/mgu-gamestation-retro');
+        assert.deepStrictEqual(helperCapabilities(bundled), ['skip-video', 'md-sms-gg'], 'the bundled helper answers');
+        for (const [helper, expected] of [[old, false], [capable, true]]) {
+            const game = new RetroGame('snes', Buffer.alloc(0), () => {}, {name: 'x.sfc', helper, canRun: () => false, onError: () => {}});
+            game.stop();
+            assert.strictEqual(game.canSkip, expected, 'detected from the helper when not given');
+        }
         assert.strictEqual(SKIP_VIDEO, 0x80000000);
         assert.ok(mask({a: true, b: true, start: true, select: true, up: true}, 'sms') === (256 | 2048 | 8 | 16), 'SMS/GG buttons 1, 2, Start');
 
@@ -100,11 +107,11 @@ async function test() {
         const long = await run(dir, {name: 'long', ms: 600, canSkip: true, stalls: '10:250'});
         assert.strictEqual(long.pacing.resyncs, 1, 'clock restarted once');
         assert.ok(long.pacing.skipped <= MAX_SKIP, 'no burst after a restart');
-        // An old helper (before 0.6.0) gets no flag, but late frames still follow at once instead of slowing down.
-        const old = await run(dir, {name: 'old', ms: 1000, canSkip: false, stalls: '20:75'});
-        assert.ok(old.words.every(w => w < 0x80000000), 'never the flag for an old helper');
-        assert.strictEqual(old.pacing.resyncs, 0);
-        assert.ok(old.frames >= 54, 'old helper keeps its speed too (' + old.frames + ')');
+        // An old helper (before 0.6.1) gets no flag, but late frames still follow at once instead of slowing down.
+        const older = await run(dir, {name: 'old', ms: 1000, canSkip: false, stalls: '20:75'});
+        assert.ok(older.words.every(w => w < 0x80000000), 'never the flag for an old helper');
+        assert.strictEqual(older.pacing.resyncs, 0);
+        assert.ok(older.frames >= 54, 'old helper keeps its speed too (' + older.frames + ')');
         console.log('ok: native frame pacing catches up with frames without a picture, restarts only after a long stall');
     } finally {
         fs.readdirSync(dir).forEach(n => fs.unlinkSync(path.join(dir, n)));

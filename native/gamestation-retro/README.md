@@ -1,4 +1,6 @@
-# GameStation Retro Cores 0.6.0
+# GameStation Retro Cores 0.6.1
+
+0.6.1: the worker answers `mgu-gamestation-retro --capabilities` with the words of what it can do (`skip-video md-sms-gg`) and exits 0; older workers exit 2 without output. GameStation 0.17.0 had read the version from a `component.json` next to the worker, which the Store does not install, so on the car it never used frames without a picture or BlastEm for Master System / Game Gear. GameStation 0.17.1 asks the worker instead. Nothing else changed.
 
 0.6.0 overhauls the worker around the cores (the `*.so` files are unchanged):
 

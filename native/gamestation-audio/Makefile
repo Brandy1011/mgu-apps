@@ -6,7 +6,6 @@ $(OUTPUT): pcm_output.c
 	$(CC) -std=c99 $(CFLAGS) -o $@ $< -ldl
 
 .PHONY: dist
+# The Store binary (glibc 2.17, the MGU's loader path): gcc and tools/glibc217, see build.sh.
 dist:
-	zig cc -target x86_64-linux-gnu.2.17 -std=c99 -O2 -Wall -Wextra -Werror -s \
-		-o mgu-gamestation-audio pcm_output.c -ldl
-	python3 ../../tools/set_elf_interpreter.py mgu-gamestation-audio
+	./build.sh

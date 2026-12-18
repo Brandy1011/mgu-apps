@@ -1,8 +1,7 @@
 'use strict';
 
-const {spawn} = require('child_process');
+const {spawn, spawnSync} = require('child_process');
 const fs = require('fs');
-const path = require('path');
 
 const HELPER = '/var/opt/mgu-gamestation-retro/current/mgu-gamestation-retro';
 const HEADER = 24, MAX_AUDIO = 4096, MAX_SAVE = 512 * 1024, MAX_DIRECT = 2048;
@@ -11,7 +10,7 @@ const BY_PATH = ['ps1', 'nds', 'n64'];
 // Extra request bytes after the two pad masks: DS touch screen, N64 analog sticks.
 const EXTRA = {nds: 8, n64: 16};
 const FULL = 0x7fff;
-// Pacing: a frame a whole period late runs without a picture (helper 0.6.0+: bit 31 of the first pad
+// Pacing: a frame a whole period late runs without a picture (helper 0.6.1+: bit 31 of the first pad
 // word), so the emulation keeps the clock and the sound stays continuous; at most MAX_SKIP in a row.
 // Further than CATCH_UP periods behind (a stall, a pause) the clock starts again.
 const SKIP_VIDEO = 0x80000000, MAX_SKIP = 3, CATCH_UP = 6;
@@ -76,15 +75,27 @@ function stick(pad) {
     return out;
 }
 
-/** Whether the helper next to `helper` is Retro Cores 0.6.0 or later (its component.json): frames without
- * a picture, and Master System / Game Gear pictures cropped to the visible area. */
-function helperIs060OrLater(helper) {
+// What the helper understands, asked once per installed file (path, size, change time): `--capabilities`
+// prints words such as "skip-video md-sms-gg" (0.6.1 and later). Older helpers exit without output.
+const capabilityCache = new Map();
+function helperCapabilities(helper) {
+    let key;
     try {
-        const info = JSON.parse(fs.readFileSync(path.join(path.dirname(helper), 'component.json'), 'utf8'));
-        const [major, minor] = String(info.version || '').split('.').map(Number);
-        return major > 0 || major === 0 && minor >= 6;
-    } catch (_) { return false; }
+        const st = fs.statSync(helper);
+        key = helper + '\0' + st.size + '\0' + st.mtime.getTime();
+    } catch (_) { return []; }
+    if (capabilityCache.has(key)) return capabilityCache.get(key);
+    let words = [];
+    try {
+        const out = spawnSync(helper, ['--capabilities'], {encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore']});
+        if (out.status === 0 && typeof out.stdout === 'string') words = out.stdout.trim().split(/\s+/).filter(Boolean);
+    } catch (_) { /* not runnable: no capabilities */ }
+    capabilityCache.set(key, words);
+    return words;
 }
+
+/** Whether `helper` runs frames without a picture (bit 31 of the first pad word). */
+function helperCanSkip(helper) { return helperCapabilities(helper).includes('skip-video'); }
 
 // One isolated libretro process per game. At most one frame request is in flight.
 class RetroGame {
@@ -108,7 +119,7 @@ class RetroGame {
         this.inputEpoch = this.sentEpoch = 0;
         this.timer = this.deadline = null;
         this.immediate = false;
-        this.canSkip = opts.canSkip !== undefined ? !!opts.canSkip : helperIs060OrLater(opts.helper || HELPER);
+        this.canSkip = opts.canSkip !== undefined ? !!opts.canSkip : helperCanSkip(opts.helper || HELPER);
         this.skipped = this.skipRun = this.resyncs = 0;
         this.error = '';
         const disc = BY_PATH.includes(id);
@@ -293,4 +304,4 @@ class RetroGame {
     }
 }
 
-module.exports = {RetroGame, HELPER, mask, stick, BY_PATH, helperIs060OrLater, SKIP_VIDEO, MAX_SKIP, CATCH_UP};
+module.exports = {RetroGame, HELPER, mask, stick, BY_PATH, helperCapabilities, helperCanSkip, SKIP_VIDEO, MAX_SKIP, CATCH_UP};

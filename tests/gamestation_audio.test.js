@@ -8,18 +8,34 @@ const path = require('path');
 const os = require('os');
 const {spawn, spawnSync} = require('child_process');
 const {AudioRoute, DEVICE, CARLIFE_DEVICE} = require('../apps/mgu_gamestation/audio_route');
-const {AudioOutput, PcmConverter, readFrontSource, halfRate, HELPER} = require('../apps/mgu_gamestation/audio');
+const {AudioOutput, PcmConverter, readFrontSource, halfRate, HELPER, HOLD_MS, BACKLOG_BYTES} = require('../apps/mgu_gamestation/audio');
 const {ControllerServer} = require('../apps/mgu_gamestation/controller_server');
 
 function checkPcm() {
     const pcm = new PcmConverter();
     const left = Float32Array.from([0, 0.5, -0.5, 0]);
     const right = Float32Array.from([0, 0, 0, 0]);
-    const stereo = pcm.convert({rate: 48000, left, right}, 1);
-    assert.strictEqual(stereo.length, 16);
-    assert.strictEqual(stereo.readInt16LE(4), 16384);
-    assert.strictEqual(stereo.readInt16LE(6), 0);
-    assert.strictEqual(stereo.readInt16LE(8), -16383);
+    // 48 kHz passes unchanged, two samples behind (the cubic interpolation reads two ahead).
+    const stereo = Buffer.concat([pcm.convert({rate: 48000, left, right}, 1),
+        pcm.convert({rate: 48000, left: new Float32Array(4), right: new Float32Array(4)}, 1)]);
+    const lefts = [], rights = [];
+    for (let i = 0; i < stereo.length; i += 4) { lefts.push(stereo.readInt16LE(i)); rights.push(stereo.readInt16LE(i + 2)); }
+    assert.deepStrictEqual(lefts, [0, 0, 0, 16384, -16383, 0, 0, 0]);
+    assert.ok(rights.every(v => v === 0));
+    // A 10 kHz tone from a 32 kHz core keeps its level (linear interpolation lost about 2.7 dB).
+    const tone = new PcmConverter();
+    let sin = 0, cos = 0, count = 0;
+    for (let b = 0; b < 30; b++) {
+        const part = Float32Array.from({length: 640}, (_, i) => 0.5 * Math.sin(2 * Math.PI * 10000 * (b * 640 + i) / 32000));
+        const out = tone.convert({rate: 32000, left: part}, 1);
+        for (let i = 0; i < out.length; i += 4, count++) {
+            if (b < 3) continue;
+            const v = out.readInt16LE(i) / 32767, w = 2 * Math.PI * 10000 * count / 48000;
+            sin += v * Math.sin(w); cos += v * Math.cos(w);
+        }
+    }
+    const measured = 2 * Math.hypot(sin, cos) / (count - 3 * 960), db = 20 * Math.log10(measured / 0.5);
+    assert.ok(db > -1.5 && db < 0.5, '10 kHz from 32 kHz within 1.5 dB (' + db.toFixed(2) + ' dB)');
     pcm.reset();
     let samples = 0;
     for (let i = 0; i < 60; i++) {
@@ -79,31 +95,57 @@ function checkOutput() {
     assert.strictEqual(audio.diagnostics().bufferMs, 64);
     assert.strictEqual(audio.diagnostics().periodMs, 16);
     assert.strictEqual(audio.diagnostics().droppedFrames, 20);
+    // A stalled frame clock no longer restarts the stream: the helper plays silence through the gap.
     clock += 150;
-    audio.write(block);
-    assert.ok(child.onceKilled, 'flush audio on a stalled frame clock');
+    assert.strictEqual(audio.write(block), true, 'the stream stays open through a gap');
+    assert.ok(!child.onceKilled, 'no restart after a gap');
+    assert.strictEqual(audio.diagnostics().overflows, 0);
+    // The service does not read: that block goes, the stream stays.
+    Object.defineProperty(child.stdin, 'writableLength', {value: BACKLOG_BYTES + 4, configurable: true});
+    assert.strictEqual(audio.write(block), false);
     assert.strictEqual(audio.diagnostics().overflows, 1);
+    assert.ok(!child.onceKilled);
+    delete child.stdin.writableLength;
+    // A helper that ended for want of PCM (0.3.x: 160 ms) starts again at once on the same route, without an error.
+    child.stderr.write('PCM input timed out');
+    child.emit('close', 1);
+    assert.strictEqual(audio.diagnostics().error, '');
     audio.write(block);
-    assert.strictEqual(runs, 1, 'wait for old process to close');
-    child.emit('close', null);
-    audio.write(block);
+    assert.strictEqual(runs, 2, 'restarted with the next block');
+    assert.strictEqual(audio.diagnostics().restarts, 1);
+    // Pause: route and stream are held, setActive(false) keeps them until HOLD_MS ran out.
+    audio.hold();
+    audio.setActive(false);
+    assert.ok(audio.acceptsPcm() && !child.onceKilled && audio.diagnostics().held, 'held through a pause');
+    clock += HOLD_MS - 1000;
+    audio.setActive(true);
+    assert.strictEqual(audio.write(block), true, 'resumed on the same stream');
     assert.strictEqual(runs, 2);
+    assert.ok(!audio.diagnostics().held);
+    audio.hold();
+    clock += HOLD_MS + 1;
+    audio.setActive(false);
+    assert.ok(child.onceKilled && !audio.acceptsPcm(), 'released when the hold ran out');
+    child.emit('close', null);
+    audio.setActive(true);
+    audio.write(block);
+    assert.strictEqual(runs, 3);
     audio.stop();
     assert.ok(child.onceKilled);
     child.emit('close', null);
     audio.write(block);
-    assert.strictEqual(runs, 2, 'no output while paused or stopped');
+    assert.strictEqual(runs, 3, 'no output while paused or stopped');
     audio.setActive(true);
     audio.write(block);
     child.emit('error', new Error('no ALSA device'));
     child.emit('close', 1);
     audio.write(block);
-    assert.strictEqual(runs, 3, 'no spawn storm for a missing device');
+    assert.strictEqual(runs, 4, 'no spawn storm for a missing device');
     assert.strictEqual(audio.diagnostics().error, 'no ALSA device');
     audio.configure(true, 0);
     audio.setActive(true);
     audio.write(block);
-    assert.strictEqual(runs, 3, 'muted output leaves the device closed');
+    assert.strictEqual(runs, 4, 'muted output leaves the device closed');
 }
 
 async function checkSource() {
@@ -321,6 +363,27 @@ async function checkRoutedOutput() {
     audio.write(block);
     children[1].stdout.write(JSON.stringify(stats) + '\n');
     assert.strictEqual(audio.write(block), true);
+    // A pause holds the BMW connection; when nothing resumes it in HOLD_MS, service() lets it go.
+    const links = a.links.length;
+    audio.hold();
+    audio.setActive(false);
+    audio.service();
+    await audio.routeJob;
+    assert.ok(links > 0 && a.links.length === links, 'route held through a pause');
+    now += HOLD_MS + 1;
+    audio.service();
+    await audio.routeJob;
+    assert.strictEqual(a.links.length, 0, 'route released when the hold ran out');
+    audio.setActive(true);
+    for (let tick = 0; tick < 3; tick++) {          // the app's loop calls service(); the old process closes first
+        await new Promise(resolve => setImmediate(resolve));
+        audio.service();
+        await audio.routeJob;
+    }
+    assert.ok(a.links.length > 0, 'connected again on resume');
+    audio.write(block);
+    children[children.length - 1].stdout.write(JSON.stringify(stats) + '\n');
+    assert.strictEqual(audio.write(block), true);
     await audio.stop();
     assert.strictEqual(a.links.length, 0);
     assert.strictEqual(audio.write(block), false);
@@ -365,31 +428,32 @@ async function checkNative() {
     const library = path.join(mockDir, 'libasound.so.2');
     try {
         const compile = spawnSync('cc', ['-shared', '-fPIC', '-Wall', '-Werror', '-o', library,
-            path.join(__dirname, 'gamestation_alsa_mock.c')]);
+            path.join(__dirname, 'gamestation_alsa_clock_mock.c')]);
         assert.strictEqual(compile.status, 0, String(compile.stderr));
-        const mock = spawn(command, ['test'], {env: Object.assign({}, process.env, {LD_LIBRARY_PATH: mockDir})});
+        const mock = spawn(command, ['test'], {env: Object.assign({}, process.env, {LD_LIBRARY_PATH: mockDir, GS_MOCK_XRUN_FIRST: '1'})});
         const done = new Promise(resolve => mock.once('close', resolve));
         let reports = '';
         mock.stdout.on('data', data => { reports += data.toString(); });
         mock.stderr.resume();
         await new Promise(resolve => mock.stdout.once('data', resolve)); // device is open
-        mock.stdin.write(Buffer.alloc(800 * 4));
-        await new Promise(resolve => setTimeout(resolve, 40));
+        mock.stdin.write(Buffer.alloc(6000 * 4));     // more than the 96 ms the helper queues before it plays
+        await new Promise(resolve => setTimeout(resolve, 60));
         mock.kill('SIGTERM');
         assert.strictEqual(await done, 0);
         const final = reports.trim().split('\n').map(JSON.parse).pop();
         assert.strictEqual(final.underruns, 1);
-        assert.strictEqual(final.writtenFrames, 800, 'underrun recovery retries the current block once');
+        assert.ok(final.writtenFrames >= 3072, 'underrun recovery retries the current block once');
     } finally {
         if (fs.existsSync(library)) fs.unlinkSync(library);
         fs.rmdirSync(mockDir);
     }
 
-    const idle = spawn(command, ['null']);
+    // 0.4.0 bridges gaps with silence and ends only after a long idle time (here shortened).
+    const idle = spawn(command, ['null'], {env: Object.assign({}, process.env, {GAMESTATION_PCM_IDLE_MS: '300'})});
     idle.stdout.resume();
     idle.stderr.resume();
     const timeout = await new Promise(resolve => idle.once('close', resolve));
-    assert.strictEqual(timeout, 1, 'device closes if the app stops supplying input');
+    assert.strictEqual(timeout, 1, 'device closes if the app stops supplying input for good');
     console.log('ok: native ALSA null negotiation, stream, graceful stop, timeout and missing/protected device');
 }
 
