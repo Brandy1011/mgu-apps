@@ -3,13 +3,14 @@
 // Everything GameStation keeps on disk, in the app's own data folder:
 //   roms/<console>/<file>         games imported from a phone
 //   saves/<console>/<file>.sav    battery RAM (in-game saves) per game
+//   bios/<console>/<file>         BIOS files added from a phone (names fixed per console)
 //   gamestation-state.json        the last game played (for "Continue")
 // Node 8: no recursive mkdir, no fs.promises. Writes go to a temp file first.
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const {consoles: CONSOLES, extensions: EXTENSIONS, MAX_ROM, maxRom, byId, validRom, validNdsHeader, validN64Header} =
-    require('./core_registry');
+const {consoles: CONSOLES, extensions: EXTENSIONS, MAX_ROM, maxRom, byId, validRom, validNdsHeader, validN64Header, fits,
+    DISC_CHECKS, chdHeader, validBios} = require('./core_registry');
 
 const MAX_STATE = 24 * 1024;
 const MAX_SAVE = 512 * 1024;
@@ -24,9 +25,7 @@ function plain(name) {
     name = String(name || '');
     return !!name && name.length <= 120 && !/[\/\\\0]/.test(name) && name[0] !== '.';
 }
-function allowed(kind, name) {
-    return !!EXTENSIONS[kind] && EXTENSIONS[kind].some(ext => String(name).toLowerCase().endsWith(ext));
-}
+function allowed(kind, name) { return fits(kind, name); }
 /** Title shown for a ROM file: no extension, underscores as spaces. */
 function title(name) {
     return String(name).replace(/\.[A-Za-z0-9]{2,4}$/, '').replace(/_/g, ' ').replace(/\s+/g, ' ').trim() || String(name);
@@ -53,6 +52,14 @@ function checkDisc(file, name, kind) {
             error.code = 'INVALID_DISC';
             throw error;
         }
+        if (DISC_CHECKS[kind]) {
+            const header = Buffer.alloc(16);
+            if (stat.isFile() && stat.size <= maxRom(kind) && fs.readSync(fd, header, 0, 16, 0) === 16 &&
+                DISC_CHECKS[kind].check(header, stat.size)) return;
+            const error = new Error(DISC_CHECKS[kind].message);
+            error.code = 'INVALID_DISC';
+            throw error;
+        }
         if (kind === 'nds') {
             const header = Buffer.alloc(0x200);
             if (stat.isFile() && stat.size <= maxRom('nds') && fs.readSync(fd, header, 0, 0x200, 0) === 0x200 &&
@@ -64,9 +71,7 @@ function checkDisc(file, name, kind) {
         if (stat.isFile() && stat.size <= maxRom('ps1')) {
             const header = Buffer.alloc(16);
             if (name.toLowerCase().endsWith('.chd')) {
-                if (fs.readSync(fd, header, 0, 16, 0) === 16 &&
-                    header.toString('ascii', 0, 8) === 'MComprHD' &&
-                    header.readUInt32BE(8) === 124 && header.readUInt32BE(12) === 5 && stat.size > 124) return;
+                if (fs.readSync(fd, header, 0, 16, 0) === 16 && chdHeader(header, stat.size)) return;
             } else if (stat.size % 2048 === 0 && fs.readSync(fd, header, 0, 7, 16 * 2048) === 7 &&
                 header.toString('ascii', 1, 6) === 'CD001' && header[6] === 1) return;
         }
@@ -128,7 +133,8 @@ class Library {
         }
         const bytes = fs.readFileSync(file);
         if (!validRom(kind, name, bytes)) throw new Error('Invalid ROM file');
-        return bytes;
+        // Cores that open the file themselves get its path once it checked out.
+        return byId[kind].file ? file : bytes;
     }
     /** Store an imported ROM. replace: overwrite a file of the same name. Returns the stored name. */
     add(kind, name, bytes, replace) {
@@ -171,6 +177,29 @@ class Library {
             this.state.last = null; this.writeState();
         }
         return true;
+    }
+
+    /* ---------------- BIOS files ---------------- */
+    biosDir(kind) { return path.join(this.dir, 'bios', kind); }
+    /** {files: [{name, present, required}], ready} for a console with BIOS files, else null. */
+    biosStatus(kind) {
+        const spec = byId[kind] && byId[kind].bios;
+        if (!spec) return null;
+        const present = name => {
+            try { return fs.lstatSync(path.join(this.biosDir(kind), name)).isFile(); } catch (_) { return false; }
+        };
+        const files = Object.keys(spec.files).map(name => ({name, present: present(name),
+            required: spec.required.some(group => group.includes(name))}));
+        const ready = spec.required.every(group => group.some(present));
+        return {files, ready, missing: spec.required.filter(group => !group.some(present)).map(group => group.join(' or '))};
+    }
+    /** Store a BIOS file under its canonical (lower-case) name. Returns that name. */
+    addBios(kind, name, bytes) {
+        const lower = String(name || '').toLowerCase();
+        if (!validBios(kind, lower, bytes)) throw new Error('Not a valid ' + lower + ' for ' + (byId[kind] ? byId[kind].title : kind));
+        mkdir(path.join(this.dir, 'bios')); mkdir(this.biosDir(kind));
+        writeAtomic(path.join(this.biosDir(kind), lower), bytes);
+        return lower;
     }
 
     /* ---------------- battery saves ---------------- */

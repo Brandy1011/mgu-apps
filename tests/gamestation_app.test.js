@@ -79,7 +79,8 @@ function testLibrary() {
         fs.writeFileSync(path.join(dir, 'roms', 'nes', ' old.nes'), nesRom());
         assert.deepStrictEqual(lib.list('nes').map(g => g.name), ['alpha game.nes', ' old.nes', 'Zeta.nes'].sort((a, b) =>
             title(a).toLowerCase().localeCompare(title(b).toLowerCase())));
-        assert.deepStrictEqual(lib.counts(), {nes: 3, snes: 0, gb: 0, chip8: 0, sms: 0, gg: 0, genesis: 0, gba: 0, a26: 0, a78: 0, pce: 0, vb: 0, ws: 0, ngp: 0, ps1: 0, nds: 0, n64: 0});
+        assert.deepStrictEqual(lib.counts(), {nes: 3, snes: 0, gb: 0, chip8: 0, sms: 0, gg: 0, genesis: 0, gba: 0, a26: 0, a78: 0, pce: 0, vb: 0, ws: 0, ngp: 0, ps1: 0, nds: 0, n64: 0,
+            sgx: 0, pcecd: 0, lynx: 0, coleco: 0, vectrex: 0, a5200: 0, a800: 0, pokemini: 0, neogeo: 0, neocd: 0, megacd: 0});
         // saves: written only when changed, atomically
         assert.strictEqual(lib.loadSave('nes', 'Zeta.nes'), null);
         assert.strictEqual(lib.store('nes', 'Zeta.nes', Buffer.from([1, 2, 3])), true);
@@ -240,12 +241,12 @@ function call(server, method, url, remote, body) {
     if (method === 'POST') { if (body) req.emit('data', body); req.emit('end'); }
     return res;
 }
-function uploadDisc(server, name, body, replace) {
+function uploadDisc(server, name, body, replace, platform) {
     return new Promise(resolve => {
         const req = new PassThrough();
         req.socket = {remoteAddress: '172.16.222.20'};
         req.method = 'POST';
-        req.url = '/rom?t=' + server.token + '&platform=ps1&name=' + encodeURIComponent(name) +
+        req.url = '/rom?t=' + server.token + '&platform=' + (platform || 'ps1') + '&name=' + encodeURIComponent(name) +
             (replace ? '&replace=1' : '');
         req.headers = {};
         const res = response();
@@ -301,6 +302,28 @@ async function testServer() {
         assert.ok(fs.readFileSync(disc).equals(iso), 'a rejected replacement leaves the disc intact');
         assert.deepStrictEqual(fs.readdirSync(path.dirname(disc)), ['Disc.iso'], 'temporary upload files are removed');
         assert.ok(server.url(2).indexOf('http://172.16.222.1:') === 0);
+        // .iso / .chd fit several consoles: the phone names one, and the image must suit it.
+        assert.strictEqual(call(server, 'POST', '/rom?t=' + t + '&name=Game.chd', null, Buffer.alloc(64)).status, 400, 'no console named');
+        assert.ok(/Pick the console/.test(call(server, 'POST', '/rom?t=' + t + '&name=Game.chd', null, Buffer.alloc(64)).body));
+        assert.strictEqual(call(server, 'POST', '/rom?t=' + t + '&platform=megacd&name=Game.nes', null, nesRom()).status, 400);
+        assert.strictEqual(await uploadDisc(server, 'Disc.iso', iso, false, 'megacd'), 400, 'a PlayStation ISO is no Mega-CD disc');
+        const mcd = Buffer.alloc(32 * 2048);
+        mcd.write('SEGADISCSYSTEM  ', 0);
+        assert.strictEqual(await uploadDisc(server, 'Disc.iso', mcd, false, 'megacd'), 201);
+        assert.deepStrictEqual(JSON.parse(call(server, 'GET', '/roms?t=' + t).body).games.megacd.map(g => g.name), ['Disc.iso']);
+        // BIOS files: the name picks the console; size or zip checked; the catalog shows what is there.
+        let bios = JSON.parse(call(server, 'GET', '/roms?t=' + t).body).bios;
+        assert.deepStrictEqual(Object.keys(bios).sort(), ['coleco', 'lynx', 'nds', 'neocd', 'neogeo', 'pcecd', 'pokemini']);
+        assert.deepStrictEqual([bios.pcecd.ready, bios.lynx.ready, bios.neogeo.missing], [false, true, ['aes.zip or neogeo.zip']]);
+        assert.strictEqual(call(server, 'POST', '/bios?t=' + t + '&name=SYSCARD3.PCE', null, Buffer.alloc(1000)).status, 400, 'wrong size');
+        assert.strictEqual(call(server, 'POST', '/bios?t=' + t + '&name=other.bin', null, Buffer.alloc(16)).status, 400, 'unknown name');
+        assert.strictEqual(call(server, 'POST', '/bios?t=' + t + '&name=neogeo.zip', null, Buffer.alloc(64)).status, 400, 'not a zip');
+        assert.strictEqual(call(server, 'POST', '/bios?t=' + t + '&name=SYSCARD3.PCE', null, Buffer.alloc(262144)).status, 201);
+        const zip = Buffer.alloc(64); zip.write('PK\x03\x04', 0, 'binary');
+        assert.strictEqual(call(server, 'POST', '/bios?t=' + t + '&name=aes.zip', null, zip).status, 201);
+        assert.ok(fs.existsSync(path.join(dir, 'bios', 'pcecd', 'syscard3.pce')), 'stored under its lower-case name');
+        bios = JSON.parse(call(server, 'GET', '/roms?t=' + t).body).bios;
+        assert.deepStrictEqual([bios.pcecd.ready, bios.neogeo.ready], [true, true]);
 
         // pads: a pause command, state pushed to the phone, slot takeover after silence
         const written = [];
@@ -393,7 +416,9 @@ function testUi() {
     assert.deepStrictEqual(calls.splice(0).map(c => c[0]), ['platform', 'homeTurn', 'open']);
     cv.targets.forEach(t => assert.ok(t.x >= 0 && t.y >= 0 && t.x + t.w <= W && t.y + t.h <= H, t.key + ' on the page'));
     cv = render('games_home_new', base({home: true, homePage: 1, consoles, resume: null}));
-    assert.deepStrictEqual(keys(cv), ['EMPTY_PADS', ...consoles.slice(10).map(c => 'PLATFORM_' + c.index), 'HOME_PREV']);
+    assert.deepStrictEqual(keys(cv), ['EMPTY_PADS', ...consoles.slice(10, 20).map(c => 'PLATFORM_' + c.index), 'HOME_PREV', 'HOME_NEXT']);
+    cv = render('games_home_last', base({home: true, homePage: 2, consoles, resume: null}));
+    assert.deepStrictEqual(keys(cv), ['EMPTY_PADS', ...consoles.slice(20).map(c => 'PLATFORM_' + c.index), 'HOME_PREV']);
     // Arrange: an Arrange button, then a mode with Earlier / Later / Reset / Done; console pictures drawn with op 18.
     ['arrange', 'arrangeMove', 'arrangeReset'].forEach(n => { a[n] = arg => calls.push([n, arg]); });
     const art = {id: 160, w: 233, h: 120};
@@ -812,6 +837,30 @@ async function testApp() {
                     assert.ok(writes.filter(b => b.readUInt32LE(0) === 13).length > registered, 'N64 video registered');
                     press('QUIT');
                     settings.mirror = 'off';
+                    hooks.tab(PAGE.GAMES);
+                    press('PLATFORM_' + PLATFORMS.findIndex(p => p.id === 'nds'));
+                }
+                // Retro Cores 0.7.0 through the UI: no ColecoVision start without its BIOS; with it the core reads
+                // data/bios/coleco, and its cartridge saves stay with the app (no core save folder).
+                if (fs.existsSync(path.join(APP, '../../native/gamestation-retro/coleco.so'))) {
+                    const {consoleFixtures} = require('./gamestation_retro.test');
+                    const scratch = tmp('cv'), fx = consoleFixtures(scratch), cart = fx.list.find(e => e[0] === 'coleco')[2];
+                    fs.mkdirSync(path.join(dir, 'roms', 'coleco'), {recursive: true});
+                    fs.writeFileSync(path.join(dir, 'roms', 'coleco', 'GS_Test.col'), cart);
+                    hooks.tab(PAGE.GAMES);
+                    press('PLATFORM_' + PLATFORMS.findIndex(p => p.id === 'coleco'));
+                    const before = nativeOptions;
+                    press('GAME_0');
+                    assert.strictEqual(nativeOptions, before, 'no ColecoVision start without colecovision.rom');
+                    fs.mkdirSync(path.join(dir, 'bios', 'coleco'), {recursive: true});
+                    fs.copyFileSync(path.join(fx.bios, 'colecovision.rom'), path.join(dir, 'bios', 'coleco', 'colecovision.rom'));
+                    press('GAME_0');
+                    assert.strictEqual(nativeOptions.env.GS_SYSTEM_DIR, path.join(dir, 'bios', 'coleco'));
+                    assert.strictEqual(nativeOptions.env.GS_SAVE_DIR, undefined, 'cartridge saves go through the app');
+                    const begin = nativeFrames;
+                    for (let i = 0; i < 200 && nativeFrames < begin + 10; i++) { tick(); await new Promise(r => setTimeout(r, 15)); }
+                    assert.ok(nativeFrames >= begin + 10, 'ColecoVision core runs through the GameStation UI');
+                    press('QUIT');
                     hooks.tab(PAGE.GAMES);
                     press('PLATFORM_' + PLATFORMS.findIndex(p => p.id === 'nds'));
                 }

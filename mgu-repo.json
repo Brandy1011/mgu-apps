@@ -97,7 +97,7 @@
       "id": "mgu_gamestation",
       "kind": "app",
       "title": "Game Station",
-      "version": "0.17.2",
+      "version": "0.18.0",
       "path": "apps/mgu_gamestation",
       "icon": "icon.png",
       "mguHmi": [
@@ -108,7 +108,7 @@
         "mgu-inputgate": "1.0.0",
         "mgu-game-net": "0.1.0",
         "mgu-gamestation-audio": "0.4.1",
-        "mgu-gamestation-retro": "0.6.1"
+        "mgu-gamestation-retro": "0.7.0"
       },
       "build": {
         "python": "tools/build_store_app.py",
@@ -209,7 +209,7 @@
       "id": "mgu-gamestation-retro",
       "kind": "tool",
       "title": "GameStation Retro Cores",
-      "version": "0.6.1",
+      "version": "0.7.0",
       "path": "native/gamestation-retro",
       "mguHmi": [
         "ID7"

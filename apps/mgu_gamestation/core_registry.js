@@ -13,7 +13,14 @@ const LIBRETRO_CORES = {
     gba: 'gpSP 5819380', a26: 'Stella 2014 7d1361e', a78: 'ProSystem 8a88014', pce: 'Beetle PCE Fast 4cf066e',
     vb: 'Beetle VB d5ae54c', ws: 'Beetle WonderSwan 4b01295', ngp: 'Beetle NGP a50d5ac', ps1: 'PCSX ReARMed 0f544ce',
     nds: 'melonDS 4081e83', n64: 'ParaLLEl N64 df52ac4 (Angrylion)',
+    sgx: 'Beetle SuperGrafx 9c11dcd', pcecd: 'Beetle SuperGrafx 9c11dcd (CD)', lynx: 'Handy bc55d46',
+    coleco: 'Gearcoleco f5b3014', vectrex: 'vecx dccff54', a5200: 'Atari800 05debff', a800: 'Atari800 05debff',
+    pokemini: 'PokeMini 132111b', neogeo: 'Geolith b165a0d', neocd: 'Geolith b165a0d (CD)', megacd: 'ClownMDEmu a4e557c',
 };
+// GameStation Retro Cores 0.7.0: the library each newer console runs on. A Store tool before 0.7.0 has none of them.
+const CORE_FILES = {sgx: 'sgx.so', pcecd: 'sgx.so', lynx: 'lynx.so', coleco: 'coleco.so', vectrex: 'vectrex.so',
+    a5200: 'a800.so', a800: 'a800.so', pokemini: 'pokemini.so', neogeo: 'neogeo.so', neocd: 'neogeo.so', megacd: 'megacd.so'};
+const RETRO_TOOL = 'GameStation Retro Cores 0.7.0';
 // Native cores tried before the bundled JavaScript ones (GameStation Retro Cores 0.5.0; Master System and
 // Game Gear through BlastEm with Retro Cores 0.6.0, which crops their picture to the visible area).
 const NATIVE_FIRST = {snes: ['snes', 'Supafaust 642d1d1'], gb: ['gb', 'Gambatte b14881d'], genesis: ['md', 'BlastEm b910633'],
@@ -22,8 +29,53 @@ const SEGA_8BIT = ['sms', 'gg'];
 
 function native(id, short, title, extensions, players, buttons, validate, options) {
     return Object.assign({id, core: LIBRETRO_CORES[id] + ' / Native', short, title, tag: short, extensions, players, buttons, validate,
-        create: (...args) => new (require('./retro_core').RetroGame)(id, ...args),
+        create: (bytes, paint, opts) => {
+            const retro = require('./retro_core');
+            // A console of Retro Cores 0.7.0 with an older tool installed: say what to update instead of a core error.
+            const core = CORE_FILES[id] ? {coreFile: CORE_FILES[id], coreMissing: 'this console needs ' + RETRO_TOOL + ' or later from the MGU Store'} : {};
+            return new retro.RetroGame(id, bytes, paint, Object.assign(core, opts));
+        },
         audio: 'stereo', experimental: true}, options);
+}
+
+/** CHD v5 header (MAME's chdman createcd): the single-file form of a disc with audio tracks. */
+function chdHeader(header, size) {
+    return header.length >= 16 && size > 124 && header.toString('ascii', 0, 8) === 'MComprHD' &&
+        header.readUInt32BE(8) === 124 && header.readUInt32BE(12) === 5;
+}
+/** A 2048-byte-sector ISO whose first sector starts with `text` (Mega-CD: SEGADISCSYSTEM). */
+function isoHeader(header, size, text) {
+    return size % 2048 === 0 && size >= 2048 * 16 && header.toString('ascii', 0, text.length) === text;
+}
+// File checks of the 0.7.0 disc consoles (header = the first 16 bytes; size of the whole file).
+const DISC_CHECKS = {
+    pcecd: {check: chdHeader, message: 'Use a PC Engine CD image as CHD (chdman createcd from your own disc).'},
+    neocd: {check: chdHeader, message: 'Use a Neo Geo CD image as CHD (chdman createcd from your own disc).'},
+    megacd: {check: (h, size) => chdHeader(h, size) || isoHeader(h, size, 'SEGADISCSYSTEM'),
+        message: 'Use a Mega-CD image as CHD, or an ISO of a data-only disc.'},
+    neogeo: {check: (h, size) => h.length >= 4 && h.toString('ascii', 0, 3) === 'NEO' && h[3] === 1 && size > 4096,
+        message: 'Use a Neo Geo cartridge in the .neo format (convert a MAME set with neobuilder or lithogen).'},
+};
+
+/** Lynx: an LNX file, a BS93 homebrew program, or a headerless 128/256/512 KiB cartridge. */
+function validLynx(bytes) {
+    if (bytes.length < 16 || bytes.length > 1024 * 1024 + 64) return false;
+    return bytes.toString('ascii', 0, 4) === 'LYNX' || bytes.toString('ascii', 6, 10) === 'BS93' ||
+        [128, 256, 512].includes(bytes.length / 1024);
+}
+/** ColecoVision: the OS-7 header (AA 55 shows the title screen, 55 AA skips it); MegaCarts keep theirs at the end. */
+function validColeco(bytes) {
+    if (bytes.length < 2048 || bytes.length > 1024 * 1024) return false;
+    const head = bytes.readUInt16BE(0);
+    return head === 0xaa55 || head === 0x55aa || bytes.length > 32768;
+}
+/** Atari 8-bit: a binary load file (FF FF), an ATR disk (96 02) or a CART file. */
+function validAtari8(bytes, name) {
+    const ext = String(name || '').toLowerCase().slice(-4);
+    if (ext === '.xex') return bytes.length > 6 && bytes[0] === 0xff && bytes[1] === 0xff;
+    if (ext === '.atr') return bytes.length > 16 && bytes[0] === 0x96 && bytes[1] === 0x02;
+    if (ext === '.car') return bytes.length > 16 && bytes.toString('ascii', 0, 4) === 'CART';
+    return false;
 }
 
 /** iNES / NES 2.0 mapper number (an "archaic" header keeps only the low nibble: its bytes 7-15 are often junk). */
@@ -140,7 +192,52 @@ const platforms = [
     native('n64', 'NINTENDO 64', 'Nintendo 64', ['.z64', '.n64', '.v64'], 2,
         DIRECTIONS.concat(['a', 'b', 'start', 'l', 'r', 'l2'], SECOND_PAD), null,
         {tag: 'N64', disc: true, battery: true, analog: true, overloadRatio: 4, maxRom: 64 * 1024 * 1024}),
+    // Retro Cores 0.7.0. `file`: the core opens the stored file itself (no copy through the pipe).
+    // `bios`: files in data/bios/<console>; each group in `required` needs one of its names.
+    native('sgx', 'SUPERGRAFX', 'PC Engine SuperGrafx', ['.sgx'], 2, STANDARD,
+        bytes => bytes.length >= 8192 && [0, 512].includes(bytes.length % 8192), {battery: true, file: true, tag: 'SGX'}),
+    native('pcecd', 'PC ENGINE CD', 'PC Engine CD / TurboGrafx-CD', ['.chd'], 2, STANDARD, null,
+        {tag: 'PCE CD', battery: true, disc: true, maxRom: 800 * 1024 * 1024,
+            bios: {files: {'syscard3.pce': {sizes: [262144, 262656]}}, required: [['syscard3.pce']]}}),
+    native('lynx', 'LYNX', 'Atari Lynx', ['.lnx'], 1, DIRECTIONS.concat(['a', 'b', 'l', 'r', 'start']), validLynx,
+        {tag: 'LYNX', coreSaves: true, bios: {files: {'lynxboot.img': {sizes: [512]}}, required: []}}),
+    native('coleco', 'COLECOVISION', 'ColecoVision', ['.col'], 2, STANDARD.concat(['x', 'y', 'l', 'r']), validColeco,
+        {tag: 'CV', battery: true, bios: {files: {'colecovision.rom': {sizes: [8192]}}, required: [['colecovision.rom']]}}),
+    native('vectrex', 'VECTREX', 'Vectrex', ['.vec'], 2, DIRECTIONS.concat(['a', 'b', 'x', 'y']),
+        bytes => bytes.length >= 32 && bytes.length <= 64 * 1024, {tag: 'VEC'}),
+    native('a5200', 'ATARI 5200', 'Atari 5200', ['.a52'], 2, STANDARD.concat(['x', 'y', 'l', 'r']),
+        bytes => bytes.length >= 2048 && bytes.length <= 1024 * 1024 && bytes.length % 1024 === 0, {tag: '5200', file: true}),
+    native('a800', 'ATARI 800 XL', 'Atari 400/800/XL/XE', ['.xex', '.atr', '.car'], 2, STANDARD.concat(['l']), validAtari8,
+        {tag: 'A8', file: true}),
+    native('pokemini', 'POKEMON MINI', 'Pokemon mini', ['.min'], 1, DIRECTIONS.concat(['a', 'b', 'c', 'l']),
+        bytes => bytes.length >= 0x2200 && bytes.length <= 2 * 1024 * 1024, {tag: 'PM', coreSaves: true,
+            bios: {files: {'bios.min': {sizes: [4096]}}, required: []}}),
+    native('neogeo', 'NEO GEO', 'Neo Geo AES / MVS', ['.neo'], 2, DIRECTIONS.concat(['a', 'b', 'c', 'x', 'select', 'start']), null,
+        {tag: 'NEO', disc: true, coreSaves: true, maxRom: 256 * 1024 * 1024,
+            bios: {files: {'aes.zip': {zip: true}, 'neogeo.zip': {zip: true}}, required: [['aes.zip', 'neogeo.zip']]}}),
+    native('neocd', 'NEO GEO CD', 'Neo Geo CD', ['.chd'], 2, DIRECTIONS.concat(['a', 'b', 'c', 'x', 'select', 'start']), null,
+        {tag: 'NGCD', disc: true, coreSaves: true, maxRom: 800 * 1024 * 1024,
+            bios: {files: {'neocdz.zip': {zip: true}}, required: [['neocdz.zip']]}}),
+    native('megacd', 'MEGA-CD', 'Sega Mega-CD / Sega CD', ['.chd', '.iso'], 2, DIRECTIONS.concat(['a', 'b', 'c', 'start']), null,
+        {tag: 'MCD', disc: true, coreSaves: true, maxRom: 800 * 1024 * 1024}),
 ];
+// Optional Nintendo DS firmware (melonDS uses FreeBIOS without it).
+platforms.find(p => p.id === 'nds').bios = {files: {'bios7.bin': {sizes: [16384]}, 'bios9.bin': {sizes: [4096]},
+    'firmware.bin': {sizes: [131072, 262144, 524288]}}, required: []};
+
+/** The console a BIOS file name belongs to (names are unique across consoles), or null. */
+function biosConsole(name) {
+    const lower = String(name || '').toLowerCase();
+    const spec = platforms.find(p => p.bios && Object.prototype.hasOwnProperty.call(p.bios.files, lower));
+    return spec ? spec.id : null;
+}
+/** Whether `bytes` can be the BIOS file `name` of `kind` (its size, or a zip archive). */
+function validBios(kind, name, bytes) {
+    const spec = byId[kind], rule = spec && spec.bios && spec.bios.files[String(name).toLowerCase()];
+    if (!rule || !Buffer.isBuffer(bytes)) return false;
+    if (rule.zip) return bytes.length > 22 && bytes.length <= 8 * 1024 * 1024 && bytes.readUInt32LE(0) === 0x04034b50;
+    return rule.sizes.includes(bytes.length);
+}
 
 /** CRC-16 (MODBUS) over the first 0x15E header bytes, stored at 0x15E: checks a DS cartridge image. */
 function ndsHeaderCrc(header) {
@@ -180,18 +277,24 @@ platforms.forEach(spec => {
 });
 const consoles = Object.keys(extensions);
 
-function detect(name) {
+/** Every console whose extensions fit the name (.chd and .iso fit several). */
+function candidates(name) {
     const lower = String(name).toLowerCase();
-    const matches = consoles.filter(id => extensions[id].some(ext => lower.endsWith(ext)));
+    return consoles.filter(id => extensions[id].some(ext => lower.endsWith(ext)));
+}
+function detect(name) {
+    const matches = candidates(name);
     return matches.length === 1 ? matches[0] : null;
 }
+/** Whether the name has one of the console's extensions. */
+function fits(kind, name) { return !!extensions[kind] && candidates(name).includes(kind); }
 
 function maxRom(kind) { return byId[kind] && byId[kind].maxRom || MAX_ROM; }
 
 function validRom(kind, name, bytes) {
-    return !!(byId[kind] && byId[kind].validate && detect(name) === kind && Buffer.isBuffer(bytes) &&
-        bytes.length <= maxRom(kind) && byId[kind].validate(bytes));
+    return !!(byId[kind] && byId[kind].validate && fits(kind, name) && Buffer.isBuffer(bytes) &&
+        bytes.length <= maxRom(kind) && byId[kind].validate(bytes, name));
 }
 
-module.exports = {platforms, byId, consoles, extensions, detect, validRom, maxRom, MAX_ROM, validNdsHeader, ndsHeaderCrc,
-    validN64Header, NATIVE_FIRST, nesNative, nesMapper};
+module.exports = {platforms, byId, consoles, extensions, detect, candidates, fits, validRom, maxRom, MAX_ROM, validNdsHeader, ndsHeaderCrc,
+    validN64Header, NATIVE_FIRST, nesNative, nesMapper, CORE_FILES, RETRO_TOOL, DISC_CHECKS, chdHeader, biosConsole, validBios};

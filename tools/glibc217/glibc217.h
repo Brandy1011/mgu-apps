@@ -39,6 +39,9 @@ __asm__(".symver exp2,exp2@GLIBC_2.2.5");
 __asm__(".symver log,log@GLIBC_2.2.5");
 __asm__(".symver log2,log2@GLIBC_2.2.5");
 __asm__(".symver pow,pow@GLIBC_2.2.5");
+/* glibc 2.38 fmod (Gearcoleco). */
+__asm__(".symver fmod,fmod@GLIBC_2.2.5");
+__asm__(".symver fmodf,fmodf@GLIBC_2.2.5");
 __asm__(".symver expf,expf@GLIBC_2.2.5");
 __asm__(".symver exp2f,exp2f@GLIBC_2.2.5");
 __asm__(".symver logf,logf@GLIBC_2.2.5");

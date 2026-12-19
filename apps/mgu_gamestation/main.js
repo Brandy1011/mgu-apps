@@ -17,7 +17,9 @@ const {Session} = require('./session');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
-const {byId} = require('./core_registry');
+const {byId, CORE_FILES} = require('./core_registry');
+// Consoles whose helper core reads data/bios/<console> (and writes saves): the DS and Retro Cores 0.7.0.
+const OWN_DIRS = new Set(['nds'].concat(Object.keys(CORE_FILES)));
 const {AudioOutput} = require('./audio');
 const {AudioRoute} = require('./audio_route');
 const {IDrivePad, padsForMode} = require('./idrive_pad');
@@ -419,13 +421,20 @@ mgu.run({
                         try { fs.unlinkSync(videoFile); } catch (_) { /* none left over */ }
                     }
                 }
-                if (kind === 'nds') {
-                    const saves = path.join(ctx.dataDir, 'saves', 'nds'), bios = path.join(ctx.dataDir, 'bios', 'nds');
-                    [path.join(ctx.dataDir, 'saves'), saves, path.join(ctx.dataDir, 'bios'), bios].forEach(dir => {
+                if (OWN_DIRS.has(kind)) {
+                    // The helper's cores read BIOS files from data/bios/<console> and (coreSaves)
+                    // write their save files into data/saves/<console>.
+                    const bios = library.biosStatus(kind);
+                    if (bios && !bios.ready) throw new Error(spec.title + ' needs ' + bios.missing.join(', ') +
+                        ': add it on the phone under BIOS files');
+                    const saves = path.join(ctx.dataDir, 'saves', kind), system = path.join(ctx.dataDir, 'bios', kind);
+                    [path.join(ctx.dataDir, 'saves'), saves, path.join(ctx.dataDir, 'bios'), system].forEach(dir => {
                         try { fs.mkdirSync(dir, 0o700); } catch (e) { if (e.code !== 'EEXIST') throw e; }
                     });
-                    env = {GS_SAVE_DIR: saves, GS_SYSTEM_DIR: bios,
-                        GS_NDS_LAYOUT: ctx.settings.get('ndsLayout') === 'stacked' ? 'Top/Bottom' : 'Left/Right'};
+                    env = {GS_SYSTEM_DIR: system};
+                    if (spec.coreSaves) env.GS_SAVE_DIR = saves;
+                    if (kind === 'nds') env.GS_NDS_LAYOUT = ctx.settings.get('ndsLayout') === 'stacked' ? 'Top/Bottom' : 'Left/Right';
+                    if (kind === 'neogeo') env.GS_NEOGEO_SYSTEM = bios.files.some(f => f.name === 'aes.zip' && f.present) ? 'aes' : 'mvs';
                 }
                 game = spec.create(bytes, (px, w, h) => {
                     if (!next) return;

@@ -11,7 +11,7 @@ const os = require('os');
 const url = require('url');
 const page = require('./phone_page');
 const {Library, EXTENSIONS, safeName} = require('./library');
-const {detect, validRom, maxRom, platforms, byId} = require('./core_registry');
+const {detect, fits, candidates, validRom, maxRom, platforms, byId, biosConsole} = require('./core_registry');
 
 const PORT = 18878;
 const NET_STATUS_PORT = 18978;
@@ -166,6 +166,7 @@ class ControllerServer {
         if (req.method === 'GET' && q.pathname === '/roms') return json(res, 200, this.catalog());
         if (req.method === 'POST' && q.pathname === '/rom') return this.upload(req, res, q.query);
         if (req.method === 'POST' && q.pathname === '/delete') return this.remove(res, q.query);
+        if (req.method === 'POST' && q.pathname === '/bios') return this.bios(req, res, q.query);
         if (req.method === 'GET' && q.pathname === '/covers' && this.events.covers) {
             const games = [];
             Object.keys(EXTENSIONS).forEach(kind => this.library.list(kind).forEach(g => games.push({kind, name: g.name})));
@@ -179,14 +180,18 @@ class ControllerServer {
         Object.keys(EXTENSIONS).forEach(kind => {
             games[kind] = this.library.list(kind).map(g => ({name: g.name, title: g.title, size: g.size, saved: g.saved}));
         });
-        return {games, state: this.events.state ? this.events.state() : {}};
+        const bios = {};
+        platforms.forEach(p => { const status = this.library.biosStatus(p.id); if (status) bios[p.id] = status; });
+        return {games, bios, state: this.events.state ? this.events.state() : {}};
     }
     upload(req, res, query) {
         const name = safeName(typeof query.name === 'string' ? query.name : '');
-        const kind = detect(name), replace = query.replace === '1';
+        // .chd/.iso fit several consoles: the phone names the one it is for.
+        const kind = query.platform !== undefined ? (fits(query.platform, name) ? query.platform : null) : detect(name);
+        const replace = query.replace === '1';
         const declared = Number(req.headers['content-length'] || 0);
-        if (!kind || query.platform !== undefined && query.platform !== kind)
-            return reply(res, 400, 'Unsupported or ambiguous ROM format');
+        if (!kind) return reply(res, 400, query.platform === undefined && name && candidates(name).length > 1
+            ? 'Pick the console this disc image is for' : 'Unsupported or ambiguous ROM format');
         const limit = maxRom(kind), tooLarge = 'File too large (max ' + limit / 1048576 + ' MiB)';
         if (declared > limit) return reply(res, 413, tooLarge);
         if (this.activeUpload) return reply(res, 409, 'Another upload is in progress');
@@ -276,6 +281,28 @@ class ControllerServer {
             reply(res, 201, 'Added ' + name + '. Pick it on the BMW screen.');
         });
         req.pipe(stream);
+    }
+    /** A BIOS / system file (syscard3.pce, neocdz.zip, ...): the name says which console it is for. */
+    bios(req, res, query) {
+        const name = String(query.name || ''), kind = biosConsole(name);
+        if (!kind) return reply(res, 400, 'Unknown BIOS file name: rename it as listed on this page');
+        const limit = 8 * 1048576;
+        if (Number(req.headers['content-length'] || 0) > limit) return reply(res, 413, 'BIOS file too large (max 8 MiB)');
+        const parts = [];
+        let size = 0, failed = false;
+        req.on('data', d => {
+            size += d.length;
+            if (size > limit && !failed) { failed = true; res.setHeader('Connection', 'close'); reply(res, 413, 'BIOS file too large (max 8 MiB)'); req.destroy(); return; }
+            if (!failed) parts.push(d);
+        });
+        req.on('end', () => {
+            if (failed) return;
+            try {
+                const stored = this.library.addBios(kind, name, Buffer.concat(parts, size));
+                this.log.info('[GameStation] BIOS ' + kind + '/' + stored + ' (' + size + ' bytes)');
+                reply(res, 201, 'Saved ' + stored + ' for ' + byId[kind].title + '.');
+            } catch (e) { reply(res, 400, e.message); }
+        });
     }
     /** A box-art PNG for a game on the car (the phone fetched or converted it). */
     cover(req, res, query) {

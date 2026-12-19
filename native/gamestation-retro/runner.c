@@ -3,6 +3,7 @@
 #include "libretro.h"
 
 #include <dlfcn.h>
+#include <stdarg.h>
 #include <pthread.h>
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -24,8 +25,25 @@ static const struct { const char *id, *file; } cores[] = {
     {"nes", "nes.so"}, {"gba", "gba.so"}, {"a26", "a26.so"}, {"pce", "pce.so"},
     {"vb", "vb.so"}, {"ws", "ws.so"}, {"a78", "a78.so"},
     {"ngp", "ngp.so"}, {"ps1", "ps1.so"}, {"nds", "nds.so"}, {"n64", "n64.so"},
-    {"snes", "snes.so"}, {"gb", "gb.so"}, {"md", "md.so"}
+    {"snes", "snes.so"}, {"gb", "gb.so"}, {"md", "md.so"},
+    /* 0.7.0: one id per console; a core that runs two consoles is listed twice. */
+    {"sgx", "sgx.so"}, {"pcecd", "sgx.so"}, {"lynx", "lynx.so"}, {"coleco", "coleco.so"},
+    {"vectrex", "vectrex.so"}, {"a5200", "a800.so"}, {"a800", "a800.so"}, {"pokemini", "pokemini.so"},
+    {"neogeo", "neogeo.so"}, {"neocd", "neogeo.so"}, {"megacd", "megacd.so"}
 };
+
+/* Consoles whose core reads the game from its file (a disc, or a core that opens the file itself), with
+ * the extensions it may have. The others get the image through the pipe. */
+static const struct { const char *id, *extensions; } by_file[] = {
+    {"ps1", ".chd.iso"}, {"nds", ".nds"}, {"n64", ".z64.n64.v64"}, {"sgx", ".sgx"}, {"pcecd", ".chd"},
+    {"a5200", ".a52"}, {"a800", ".xex.atr.car"}, {"neogeo", ".neo"}, {"neocd", ".chd"}, {"megacd", ".chd.iso"}
+};
+/* 0.7.0 consoles: BIOS and save folders come from GS_SYSTEM_DIR / GS_SAVE_DIR (each /dev/null without). */
+static const char *const own_dirs[] = {"sgx", "pcecd", "lynx", "coleco", "vectrex", "a5200", "a800",
+    "pokemini", "neogeo", "neocd", "megacd"};
+/* Consoles whose core writes its own save files into GS_SAVE_DIR (when it unloads the game): their
+ * SAVE_RAM is not sent to the app as well. */
+static const char *const core_saves[] = {"lynx", "pokemini", "neogeo", "neocd", "megacd"};
 
 static struct retro_game_info_ext content;
 static enum retro_pixel_format format = RETRO_PIXEL_FORMAT_0RGB1555;
@@ -36,6 +54,15 @@ static size_t samples;
 static int frame_error;
 static FILE *protocol;
 static bool ngp, ps1, nds, n64;
+/* Cores with an output rate far above what the app plays (vecx 187.5 kHz, ClownMDEmu's PSG clock of about
+ * 224 kHz): every `decimate` stereo samples are averaged into one. 1 for all cores before 0.7.0. */
+static unsigned decimate = 1, decimated;
+static int32_t decimate_sum[2];
+/* Core messages (warnings and errors) on stderr, where the app takes its error text from; at most this much. */
+static size_t log_budget = 16384;
+/* The console this child runs (argv[1]), and whether it is one of own_dirs. */
+static const char *console = "";
+static bool dirs_from_env;
 /* md core (BlastEm) given a Master System or Game Gear cartridge (by its extension) */
 static bool md_sms, md_gg;
 /* n64: both analog sticks per port (left = control stick, right = C buttons), libretro range */
@@ -70,6 +97,21 @@ static uint32_t shown_w, shown_h; /* the size the ring header announces */
 /* Request flag (bit 31 of the first pad word): run this frame without a picture, to catch up. */
 enum { SKIP_VIDEO = 0x80000000u };
 static bool skip_video;
+
+static void log_message(enum retro_log_level level, const char *format, ...)
+{
+    char line[512];
+    va_list args;
+    if (level < RETRO_LOG_WARN || !log_budget) return;
+    va_start(args, format);
+    int length = vsnprintf(line, sizeof(line), format, args);
+    va_end(args);
+    if (length <= 0) return;
+    size_t size = (size_t)length < sizeof(line) ? (size_t)length : sizeof(line) - 1;
+    if (size > log_budget) size = log_budget;
+    log_budget -= size;
+    fwrite(line, 1, size, stderr);
+}
 
 static bool environment(unsigned cmd, void *data)
 {
@@ -129,6 +171,32 @@ static bool environment(unsigned cmd, void *data)
             for (size_t i = 0; i < 4; i++)
                 if (!strcmp(variable->key, keys[i])) variable->value = md_gg ? gg[i] : sms[i];
         }
+        {
+            /* 0.7.0 consoles. Anything not listed keeps the core's default. */
+            static const char *const options[][3] = {
+                /* Beetle SuperGrafx: System Card 3 for CDs, which stream from the disc (no image cache). */
+                {"pcecd", "sgx_cdbios", "System Card 3"}, {"pcecd", "sgx_cdimagecache", "disabled"},
+                {"pcecd", "sgx_detect_gexpress", "enabled"},
+                {"lynx", "handy_rot", "Auto"},
+                /* PokeMini: drawn 4 x (384 x 256) so its dot-matrix filter shows. */
+                {"pokemini", "pokemini_video_scale", "4x"}, {"pokemini", "pokemini_lcdfilter", "dotmatrix"},
+                {"pokemini", "pokemini_lcdmode", "analog"},
+                /* Atari800: the machine follows the file (.a52 is a 5200); BASIC off so games start. */
+                {"a5200", "atari800_system", "5200"}, {"a800", "atari800_system", "800XL (64K)"},
+                {"a800", "atari800_internalbasic", "disabled"}, {"a800", "atari800_sioaccel", "enabled"},
+                {"a800", "atari800_ntscpal", "NTSC"}, {"a5200", "atari800_ntscpal", "NTSC"},
+                /* Geolith: memory card on; the CD system loads quicker with its speed hacks. */
+                {"neogeo", "geolith_memcard", "on"}, {"neocd", "geolith_cd_system_type", "cdz"},
+                {"neocd", "geolith_cd_speed_hack", "enabled"}, {"neocd", "geolith_cd_skip_loading", "enabled"},
+            };
+            for (size_t i = 0; i < sizeof(options) / sizeof(*options); i++)
+                if (!strcmp(console, options[i][0]) && !strcmp(variable->key, options[i][1])) variable->value = options[i][2];
+            /* Geolith's home console (AES) or arcade (MVS, Universe BIOS) set: the app picks it from the BIOS it has. */
+            if (!strcmp(console, "neogeo") && !strcmp(variable->key, "geolith_system_type")) {
+                const char *system = getenv("GS_NEOGEO_SYSTEM");
+                if (system && (!strcmp(system, "aes") || !strcmp(system, "mvs") || !strcmp(system, "uni"))) variable->value = system;
+            }
+        }
         if (ps1) {
             if (!strcmp(variable->key, "pcsx_rearmed_bios")) variable->value = "HLE";
             if (!strcmp(variable->key, "pcsx_rearmed_memcard1")) variable->value = "libretro";
@@ -150,6 +218,11 @@ static bool environment(unsigned cmd, void *data)
             *(const char **)data = cmd == RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY ? save_dir : system_dir;
             return true;
         }
+        if (dirs_from_env) {
+            const char *dir = cmd == RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY ? save_dir : system_dir;
+            *(const char **)data = dir ? dir : "/dev/null";
+            return true;
+        }
         if (!ngp && !ps1 && !n64) return false;
         /* Block core-managed files. PS1 uses HLE and the frontend memory card. */
         *(const char **)data = "/dev/null";
@@ -157,6 +230,11 @@ static bool environment(unsigned cmd, void *data)
     case RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE:
         /* Bit 0 video, bit 1 audio: a catch-up frame needs no picture, but all of its sound. */
         if (data) *(int *)data = skip_video ? 2 : 3;
+        return true;
+    case RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
+        /* 0.7.0 consoles only: Handy reads the callback without checking the answer. */
+        if (!dirs_from_env) return false;
+        ((struct retro_log_callback *)data)->log = log_message;
         return true;
     case RETRO_ENVIRONMENT_GET_GAME_INFO_EXT:
         if (!content.data) return false;
@@ -432,6 +510,21 @@ static void video(const void *data, unsigned w, unsigned h, size_t pitch)
 
 static size_t audio_batch(const int16_t *data, size_t count)
 {
+    if (decimate > 1) {
+        for (size_t i = 0; i < count; i++) {
+            decimate_sum[0] += data[i * 2];
+            decimate_sum[1] += data[i * 2 + 1];
+            if (++decimated < decimate) continue;
+            if (samples < MAX_AUDIO) {
+                pcm[samples * 2] = (int16_t)(decimate_sum[0] / (int32_t)decimate);
+                pcm[samples * 2 + 1] = (int16_t)(decimate_sum[1] / (int32_t)decimate);
+                samples++;
+            }
+            decimate_sum[0] = decimate_sum[1] = 0;
+            decimated = 0;
+        }
+        return count;
+    }
     size_t accepted = count < MAX_AUDIO - samples ? count : MAX_AUDIO - samples;
     memcpy(pcm + samples * 2, data, accepted * 2 * sizeof(*data));
     samples += accepted;
@@ -513,7 +606,7 @@ int main(int argc, char **argv)
     // The app asks what this worker understands (component.json is not installed with it). Workers before
     // 0.6.1 exit 2 without output here.
     if (argc == 2 && !strcmp(argv[1], "--capabilities")) {
-        puts("skip-video md-sms-gg");
+        puts("skip-video md-sms-gg consoles-0.7");
         return 0;
     }
     if (argc != 3 && argc != 4) return 2;
@@ -525,13 +618,39 @@ int main(int argc, char **argv)
     ps1 = !strcmp(argv[1], "ps1");
     nds = !strcmp(argv[1], "nds");
     n64 = !strcmp(argv[1], "n64");
-    bool by_path = ps1 || nds || n64, mapped = nds || n64;
+    console = argv[1];
+    bool by_path = false, mapped = nds || n64;
+    const char *extensions = NULL;
+    for (size_t i = 0; i < sizeof(by_file) / sizeof(*by_file); i++)
+        if (!strcmp(console, by_file[i].id)) { by_path = true; extensions = by_file[i].extensions; }
+    for (size_t i = 0; i < sizeof(own_dirs) / sizeof(*own_dirs); i++)
+        if (!strcmp(console, own_dirs[i])) dirs_from_env = true;
+    bool own_saves = false;
+    for (size_t i = 0; i < sizeof(core_saves) / sizeof(*core_saves); i++)
+        if (!strcmp(console, core_saves[i])) own_saves = true;
     const char *base = strrchr(argv[2], '/');
     if (by_path ? argv[2][0] != '/' : base != NULL) return 2;
     base = base ? base + 1 : argv[2];
     const char *ext = strrchr(base, '.');
     if (!ext || strchr(base, '\\')) return 2;
-    if (ps1 && strcasecmp(ext, ".chd") && strcasecmp(ext, ".iso")) return 2;
+    if (extensions) {
+        /* The name's extension must be one of the console's (".chd.iso" lists .chd and .iso). */
+        size_t length = strlen(ext);
+        bool known = false;
+        for (const char *at = extensions; *at; ) {
+            const char *next = strchr(at + 1, '.');
+            size_t item = next ? (size_t)(next - at) : strlen(at);
+            if (item == length && !strncasecmp(at, ext, length)) known = true;
+            at += item;
+        }
+        if (!known) return 2;
+    }
+    if (dirs_from_env) {
+        const char *dir = getenv("GS_SYSTEM_DIR");
+        if (dir && dir[0] == '/') system_dir = dir;
+        dir = getenv("GS_SAVE_DIR");
+        if (dir && dir[0] == '/') save_dir = dir;
+    }
     if (nds) {
         if (strcasecmp(ext, ".nds")) return 2;
         save_dir = getenv("GS_SAVE_DIR");
@@ -643,14 +762,17 @@ int main(int argc, char **argv)
     }
     struct retro_system_av_info info = {0};
     retro_get_system_av_info(&info);
-    if (!(info.timing.fps >= 10 && info.timing.fps <= 100) ||
-        !(info.timing.sample_rate >= 8000 && info.timing.sample_rate <= 192000)) {
+    /* Above 96 kHz the samples are averaged down to at most 64 kHz (no core before 0.7.0 goes that high). */
+    if (info.timing.sample_rate > 96000 && info.timing.sample_rate <= 400000)
+        decimate = (unsigned)((info.timing.sample_rate + 63999) / 64000);
+    double rate = info.timing.sample_rate / decimate;
+    if (!(info.timing.fps >= 10 && info.timing.fps <= 100) || !(rate >= 8000 && rate <= 192000)) {
         fprintf(stderr, "Unsupported core timing\n");
         return 2;
     }
     size_t save_size = retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
     void *save = retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
-    if (!save || save_size > MAX_SAVE) save_size = 0;
+    if (!save || save_size > MAX_SAVE || own_saves) save_size = 0;
     if (!strcmp(argv[1], "nes")) {
         if (sizes[0] < 16) return 2;
         /* Share the legacy 8 KiB iNES battery file only if the core exposes that exact layout. */
@@ -663,7 +785,7 @@ int main(int argc, char **argv)
     bool have_save = save_size && save_size == sizes[1];
     if (have_save) memcpy(save, before, save_size);
     uint32_t ready[6] = {1, (uint32_t)(info.timing.fps * 1000 + 0.5),
-                         (uint32_t)(info.timing.sample_rate + 0.5), 0, 0, 0};
+                         (uint32_t)(rate + 0.5), 0, 0, 0};
     width = height = samples = 0;
     if (send_packet(ready, 6, 0, NULL, 0) < 0) return 1;
     for (;;) {

@@ -11,10 +11,14 @@ const coverCode = ['coverStem', 'coverFileName', 'coverKey', 'coverTags', 'cover
     .map(n => 'var ' + n + '=' + CM[n].toString() + ';').join('\n') + '\nvar COVER_REPOS=' + JSON.stringify(CM.COVER_REPOS) + ';';
 const romTypes = Object.keys(extensions);
 const names = romTypes.reduce((out, id) => Object.assign(out, {[id]: byId[id].short}), {});
+// Extension -> consoles (.chd and .iso fit several: the phone asks which one).
 const suffix = romTypes.reduce((out, id) => {
-    extensions[id].forEach(ext => { out[ext.slice(1)] = id; });
+    extensions[id].forEach(ext => { (out[ext.slice(1)] = out[ext.slice(1)] || []).push(id); });
     return out;
 }, {});
+const biosNames = platforms.filter(p => p.bios).map(p => Object.keys(p.bios.files)).reduce((a, b) => a.concat(b), []);
+const biosHint = platforms.filter(p => p.bios).map(p => p.short + ': ' + Object.keys(p.bios.files).join(', ') +
+    (p.bios.required.length ? '' : ' (optional)')).join(' / ');
 const buttons = platforms.reduce((out, p) => Object.assign(out, {[p.id]: p.buttons}), {});
 const analog = platforms.filter(p => p.analog).map(p => p.id);
 const hexButtons = byId.chip8.buttons.map(key => '<button class="key hex" data-key="' + key + '">' +
@@ -81,7 +85,9 @@ header{display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:
 form{background:var(--panel);border:1px solid var(--edge);border-radius:14px;padding:14px;margin-top:10px}
 input[type=file]{width:100%;color:var(--text);margin:8px 0}
 .go{background:var(--p);color:#05070a;border:0;border-radius:10px;padding:11px 16px;font:inherit;font-weight:700;width:100%}
-#result{margin:10px 0 0;font-size:13px;color:var(--dim)}
+#result,#biosresult{margin:10px 0 0;font-size:13px;color:var(--dim)}
+select{width:100%;margin:0 0 8px;padding:8px;background:var(--key);color:var(--text);border:1px solid var(--edge);border-radius:9px;font:inherit}
+#bioslist div{margin:6px 0;font-size:13px}#bioslist .ok{color:var(--ok)}#bioslist .no{color:var(--warn)}
 @media (orientation:portrait){#pad{grid-template-columns:1fr 1fr;grid-template-rows:auto 1fr auto auto}#lbtn{grid-column:1}#rbtn{grid-column:2}#dpad{grid-column:1;grid-row:2}#actions{grid-column:2;grid-row:2}#mid{grid-column:1/3;grid-row:3;flex-direction:row}#hint{grid-column:1/3;grid-row:4}}
 @media (orientation:landscape) and (max-height:430px){header{padding:6px 12px}#pad{padding:4px 10px 8px}.shoulder{height:38px}#dpad,#actions{width:min(40vh,200px);height:min(40vh,200px)}#hint{display:none}}
 [hidden]{display:none!important}
@@ -108,7 +114,10 @@ input[type=file]{width:100%;color:var(--text);margin:8px 0}
 <section id="games"><header><h2>Games on the car</h2><button class="hbtn" id="close">Back to pad</button></header>
 <div id="list"><div class="empty">Loading&hellip;</div>
 <form id="upload"><b>Add a game you own</b><input type="file" id="rom" accept="${Object.keys(suffix).map(ext => '.' + ext).join(',')}" required>
-<button class="go" type="submit">Upload to the car</button><p id="result">${romTypes.map(id => names[id] + ' (' + extensions[id].join(', ') + ')').join(' / ')}. Max 8 MiB / GBA 32 MiB / DS 512 MiB / PlayStation 800 MiB.</p></form></div>
+<select id="kind" hidden aria-label="Console"></select>
+<button class="go" type="submit">Upload to the car</button><p id="result">${romTypes.map(id => names[id] + ' (' + extensions[id].join(', ') + ')').join(' / ')}. Max 8 MiB / GBA 32 MiB / Neo Geo 256 MiB / DS 512 MiB / CD images 800 MiB.</p></form>
+<form id="biosform"><b>BIOS files</b><div id="bioslist" class="m"></div><input type="file" id="biosfile" accept="${biosNames.map(n => '.' + n.split('.').pop()).filter((e, i, a) => a.indexOf(e) === i).join(',')}" required>
+<button class="go" type="submit">Upload BIOS file</button><p id="biosresult">Use the file names shown (any letter case). ${biosHint}.</p></form></div>
 <div><button class="hbtn" id="refresh">Refresh games</button>
 <button class="hbtn" id="covers">Get covers</button><input type="file" id="coverfile" accept="image/*" hidden>
 <button class="hbtn" id="log">Show diagnostic log</button>
@@ -150,15 +159,18 @@ function show(){var s=$('status'),p=$('pause'),n=$('now');soundUi();
  var enabled=!!state.title&&play&&!state.blocked&&!state.paused;
  Array.prototype.forEach.call(document.querySelectorAll('[data-key]'),function(el){
   var key=el.getAttribute('data-key');el.hidden=!play||allowed.indexOf(key)<0;el.disabled=!enabled;
-  var sega=state.kind==='sms'||state.kind==='gg';
-  if(key==='a'||key==='b')el.textContent=state.kind==='a26'?'FIRE':
-    sega?(key==='a'?'1':'2'):state.kind==='pce'?(key==='a'?'I':'II'):
-    state.kind==='a78'?(key==='a'?'2':'1'):key.toUpperCase();
-  if(key==='start')el.textContent=state.kind==='sms'||state.kind==='a78'?'PAUSE':
-    state.kind==='a26'?'RESET':state.kind==='pce'?'RUN':state.kind==='ngp'?'OPTION':'START';
-  if(key==='x')el.textContent=state.kind==='a78'?'RESET':'X';
-  if(key==='y')el.textContent='Y';
-  if(key==='l'||key==='r')el.textContent=key.toUpperCase();
+  var sega=state.kind==='sms'||state.kind==='gg',pce=state.kind==='pce'||state.kind==='sgx'||state.kind==='pcecd';
+  if(key==='a'||key==='b')el.textContent=state.kind==='a26'||(state.kind==='a5200'||state.kind==='a800')&&key==='a'?'FIRE':
+    sega?(key==='a'?'1':'2'):pce?(key==='a'?'I':'II'):
+    state.kind==='a78'?(key==='a'?'2':'1'):state.kind==='vectrex'?(key==='a'?'1':'2'):key.toUpperCase();
+  if(key==='start')el.textContent=state.kind==='sms'||state.kind==='a78'||state.kind==='lynx'?'PAUSE':
+    state.kind==='a26'?'RESET':pce?'RUN':state.kind==='ngp'?'OPTION':state.kind==='coleco'?'*':'START';
+  if(key==='select')el.textContent=state.kind==='neogeo'||state.kind==='neocd'?'COIN':state.kind==='coleco'?'#':'SELECT';
+  if(key==='x')el.textContent=state.kind==='a78'?'RESET':state.kind==='neogeo'||state.kind==='neocd'?'D':
+    state.kind==='vectrex'?'3':state.kind==='coleco'?'2':'X';
+  if(key==='y')el.textContent=state.kind==='vectrex'?'4':state.kind==='coleco'?'1':'Y';
+  if(key==='l'||key==='r')el.textContent=state.kind==='lynx'?(key==='l'?'OPT 1':'OPT 2'):state.kind==='coleco'?(key==='l'?'3':'4'):
+    state.kind==='pokemini'?'SHAKE':state.kind==='a800'?'OPTION':key.toUpperCase();
   if(state.kind==='ps1'){
    var labels={a:'✕',b:'○',x:'△',y:'□',l:'L1',r:'R1'};
    if(labels[key])el.textContent=labels[key]
@@ -200,8 +212,10 @@ $('pause').addEventListener('click',function(){send({type:state.paused?'resume':
 // Games panel: list, delete, upload.
 function size(n){return n>=1048576?(n/1048576).toFixed(1)+' MB':Math.max(1,Math.round(n/1024))+' KB'}
 function load(){fetch(api('/roms')).then(function(r){if(!r.ok)throw Error('HTTP '+r.status);return r.json()}).then(render).catch(function(e){
- var l=$('list'),f=$('upload');l.innerHTML='';var d=document.createElement('div');d.className='empty';d.textContent='Cannot load the list: '+e.message;l.appendChild(d);l.appendChild(f)})}
-function render(data){var l=$('list'),f=$('upload');l.innerHTML='';
+ var l=$('list'),f=$('upload'),bf=$('biosform');l.innerHTML='';var d=document.createElement('div');d.className='empty';d.textContent='Cannot load the list: '+e.message;l.appendChild(d);l.appendChild(f);l.appendChild(bf)})}
+function renderBios(bios){var b=$('bioslist');b.innerHTML='';Object.keys(bios||{}).forEach(function(kind){var s=bios[kind],d=document.createElement('div');
+ d.className=s.ready?'ok':'no';d.textContent=(NAMES[kind]||kind)+': '+s.files.map(function(f){return f.name+(f.present?' \u2713':f.required?' missing':' (optional)')}).join(', ');b.appendChild(d)})}
+function render(data){var l=$('list'),f=$('upload'),bf=$('biosform');l.innerHTML='';renderBios(data.bios);
  Object.keys(NAMES).forEach(function(kind){var games=(data.games||{})[kind]||[],h=document.createElement('div');h.className='sec';h.textContent=NAMES[kind]+' \\u00b7 '+games.length;l.appendChild(h);
   if(!games.length){var e=document.createElement('div');e.className='empty';e.textContent='No games yet.';l.appendChild(e)}
   games.forEach(function(g){var r=document.createElement('div');r.className='row';var t=document.createElement('div');t.className='t';t.textContent=g.title;
@@ -211,13 +225,23 @@ function render(data){var l=$('list'),f=$('upload');l.innerHTML='';
     fetch(api('/delete?platform='+kind+'&name='+encodeURIComponent(g.name)),{method:'POST'}).then(function(r){return r.text().then(function(t){if(!r.ok)throw Error(t)})}).then(load).catch(function(e){alert(e.message)})};
    var c=document.createElement('button');c.className='cov';c.textContent='Cover';c.onclick=function(){pickCover(kind,g.name)};
    r.appendChild(t);r.appendChild(c);r.appendChild(d);l.appendChild(r)})});
- l.appendChild(f)}
+ l.appendChild(f);l.appendChild(bf)}
 function upload(file,kind,replace){var res=$('result');res.textContent='Uploading\\u2026';
  return fetch(api('/rom?platform='+kind+'&name='+encodeURIComponent(file.name)+(replace?'&replace=1':'')),{method:'POST',body:file}).then(function(r){return r.text().then(function(t){
   if(r.status===409&&!replace&&t.indexOf('already exists')>=0){if(confirm('A game with this name is already on the car. Replace it?'))return upload(file,kind,true);res.textContent='Not uploaded.';return}
   if(!r.ok)throw Error(t);res.textContent=t;load()})}).catch(function(e){res.textContent=e.message})}
+function kindsOf(file){return file?EXT[(file.name.split('.').pop()||'').toLowerCase()]||[]:[]}
+$('rom').addEventListener('change',function(){var kinds=kindsOf($('rom').files[0]),s=$('kind');s.innerHTML='';
+ if(kinds.length>1){var o=document.createElement('option');o.value='';o.textContent='Which console is this disc for?';s.appendChild(o);
+  kinds.forEach(function(k){var o=document.createElement('option');o.value=k;o.textContent=NAMES[k];s.appendChild(o)})}
+ s.hidden=kinds.length<2});
 $('upload').addEventListener('submit',function(e){e.preventDefault();var file=$('rom').files[0];if(!file)return;
- var ext=(file.name.split('.').pop()||'').toLowerCase(),kind=EXT[ext];if(!kind){$('result').textContent='Unsupported file type .'+ext;return}upload(file,kind,false)});
+ var kinds=kindsOf(file),kind=kinds.length>1?$('kind').value:kinds[0];
+ if(!kinds.length){$('result').textContent='Unsupported file type .'+(file.name.split('.').pop()||'');return}
+ if(!kind){$('result').textContent='Pick the console this disc image is for.';return}upload(file,kind,false)});
+$('biosform').addEventListener('submit',function(e){e.preventDefault();var file=$('biosfile').files[0],res=$('biosresult');if(!file)return;
+ res.textContent='Uploading\u2026';fetch(api('/bios?name='+encodeURIComponent(file.name)),{method:'POST',body:file}).then(function(r){return r.text().then(function(t){
+  if(!r.ok)throw Error(t);res.textContent=t;load()})}).catch(function(e){res.textContent=e.message})});
 $('open').addEventListener('click',function(){release();$('games').className='open';load()});
 $('close').addEventListener('click',function(){$('games').className=''});
 $('refresh').addEventListener('click',load);

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Build the GameStation libretro tool using Zig 0.14.1 and GNU strip.
 
---toolchain gcc builds the GCC cores (nds, n64, snes, gb, md; all of them without --core) and the
-worker with the host GCC instead: tools/glibc217 pins every glibc symbol to a version in glibc 2.17,
+--toolchain gcc builds the GCC cores (nds, n64, snes, gb, md and the Retro Cores 0.7.0 ones: sgx, lynx,
+coleco, vectrex, a800, pokemini, neogeo, megacd; all of them without --core) and the worker with the host
+GCC instead: tools/glibc217 pins every glibc symbol to a version in glibc 2.17,
 libstdc++ and libgcc are linked statically, and the result is checked for newer symbol versions.
 This is how those cores and the worker of GameStation Retro Cores 0.5.0 were built (GCC 13.3,
 glibc 2.39 host). tools/glibc217/gs-cc wraps the compiler for every core but nds.
@@ -42,8 +43,24 @@ CORES = {
     'snes': ('mednafen_supafaust_libretro.so', '642d1d1', []),
     'gb': ('gambatte_libretro.so', 'b14881d', []),
     'md': ('blastem_libretro.so', 'b910633', ['CORE_ARGS=NOLTO=1']),
+    # Retro Cores 0.7.0 (keys are the .so names; sgx also runs PC Engine CD, a800 the 5200, neogeo the CD).
+    'sgx': ('mednafen_supergrafx_libretro.so', '9c11dcd', []),
+    'lynx': ('handy_libretro.so', 'bc55d46', []),
+    # Gearcoleco: LTO would drop the glibc 2.17 symbol pins.
+    'coleco': ('platforms/libretro/gearcoleco_libretro.so', 'f5b3014', ['LTO=0']),
+    'vectrex': ('vecx_libretro.so', 'dccff54', ['HAS_GPU=0']),
+    'a800': ('atari800_libretro.so', '05debff', []),
+    'pokemini': ('pokemini_libretro.so', '132111b', []),
+    # Geolith: static zlib (the MGU has no libz.so.1 for helper cores).
+    'neogeo': ('libretro/geolith_libretro.so', 'b165a0d', ['LIBS=-l:libz.a']),
+    'megacd': ('clownmdemu_libretro.so', 'a4e557c', []),
 }
-GCC_CORES = ['nds', 'n64', 'snes', 'gb', 'md']
+GCC_CORES = ['nds', 'n64', 'snes', 'gb', 'md', 'sgx', 'lynx', 'coleco', 'vectrex', 'a800', 'pokemini', 'neogeo', 'megacd']
+# Where make runs (relative to the source root) and which makefile it reads, when not ./Makefile.
+MAKE_DIR = {'coleco': 'platforms/libretro', 'neogeo': 'libretro'}
+MAKEFILE = {'md': 'Makefile.libretro', 'pokemini': 'Makefile.libretro'}
+# Local fixes in tools/retro_patches/<core>.patch (sgx: a failed CD open is an error, not a crash).
+PATCHES = ROOT / 'tools/retro_patches'
 
 
 def check_glibc217(path):
@@ -69,6 +86,9 @@ def build_gcc(args, work, selected):
         source.mkdir()
         with tarfile.open(SOURCES / (name + '.tar.gz')) as archive:
             archive.extractall(source, filter='data')
+        patch = PATCHES / (name + '.patch')
+        if patch.exists():
+            subprocess.run(['patch', '-p1', '-i', patch], cwd=source, check=True)
         if name == 'nds':
             cc = shlex.join(['gcc', *include, '-O2'])
             cxx = shlex.join(['g++', *include, '-O2'])
@@ -78,9 +98,9 @@ def build_gcc(args, work, selected):
         else:
             extra = ['-I' + str(GLIBC217 / 'glstub')] if name == 'n64' else []
             flags = ['CC=' + shlex.join([wrap, 'gcc', *extra]), 'CXX=' + shlex.join([wrap, 'g++', *extra])]
-        makefile = ['-f', 'Makefile.libretro'] if name == 'md' else []
+        makefile = ['-f', MAKEFILE[name]] if name in MAKEFILE else []
         subprocess.run(['make', *makefile, '-j' + str(args.jobs), 'platform=unix', *flags,
-                        'GIT_VERSION= ' + revision, *switches], cwd=source, check=True, env=env)
+                        'GIT_VERSION= ' + revision, *switches], cwd=source / MAKE_DIR.get(name, '.'), check=True, env=env)
         subprocess.run(['strip', '--strip-unneeded', '-o', work / (name + '.so'), source / output], check=True)
     subprocess.run(['gcc', '-std=c99', '-O2', '-Wall', '-Wextra', '-Werror', *include, '-fPIE', '-pie',
                     '-nostartfiles', '-s', '-o', work / 'mgu-gamestation-retro', start, NATIVE / 'runner.c', compat,

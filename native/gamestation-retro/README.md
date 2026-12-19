@@ -1,4 +1,30 @@
-# GameStation Retro Cores 0.6.1
+# GameStation Retro Cores 0.7.0
+
+0.7.0 adds eight cores for eleven consoles (GameStation 0.18.0 shows them as experimental):
+
+| Console (GameStation id) | Core (`.so`) | Files | BIOS in `data/bios/<id>` |
+|---|---|---|---|
+| PC Engine SuperGrafx (`sgx`) | Beetle SuperGrafx (`sgx.so`) | `.sgx` | – |
+| PC Engine CD / TurboGrafx-CD (`pcecd`) | Beetle SuperGrafx (`sgx.so`) | `.chd` | `syscard3.pce` (required) |
+| Atari Lynx (`lynx`) | Handy (`lynx.so`) | `.lnx`, BS93 homebrew | `lynxboot.img` (optional, built-in boot otherwise) |
+| ColecoVision (`coleco`) | Gearcoleco (`coleco.so`) | `.col` | `colecovision.rom` (required) |
+| Vectrex (`vectrex`) | vecx (`vectrex.so`) | `.vec` | – (BIOS and Mine Storm built in) |
+| Atari 5200 (`a5200`) | Atari800 (`a800.so`) | `.a52` | – (Altirra 5200 OS built in) |
+| Atari 400/800/XL/XE (`a800`) | Atari800 (`a800.so`) | `.xex`, `.atr`, `.car` | – (Altirra OS and BASIC built in) |
+| Pokémon mini (`pokemini`) | PokeMini (`pokemini.so`) | `.min` | `bios.min` (optional, free BIOS otherwise) |
+| Neo Geo AES / MVS (`neogeo`) | Geolith (`neogeo.so`) | `.neo` | `aes.zip` (home console) or `neogeo.zip` (arcade), required |
+| Neo Geo CD (`neocd`) | Geolith (`neogeo.so`) | `.chd` | `neocdz.zip` (required) |
+| Sega Mega-CD / Sega CD (`megacd`) | ClownMDEmu (`megacd.so`) | `.chd`, `.iso` (data discs) | – (HLE BIOS) |
+
+- **Files from disk.** `sgx`, `pcecd`, `a5200`, `a800`, `neogeo`, `neocd` and `megacd` get the absolute path of the stored file (ROM length 0, as for PlayStation); the extension must be one of the console's. The others are piped as before.
+- **BIOS and save folders.** For these consoles the worker answers `GET_SYSTEM_DIRECTORY` / `GET_SAVE_DIRECTORY` with `GS_SYSTEM_DIR` / `GS_SAVE_DIR` (absolute paths; `/dev/null` without). Lynx, Pokémon mini, Neo Geo, Neo Geo CD and Mega-CD write their own save files there when the game unloads (no frontend save, like the DS); GameStation ends their input and gives them two seconds. `GS_NEOGEO_SYSTEM` (`aes`, `mvs`, `uni`) picks the Neo Geo BIOS set.
+- **Core options.** System Card 3 for PC Engine CD; NTSC 800XL (64K, no BASIC, SIO acceleration) or 5200 for Atari800; Geolith memory card on, Neo Geo CDZ with its loading speed-ups; PokeMini at 4× with its dot-matrix LCD filter; Lynx rotation automatic.
+- **Fast sound.** A core whose sample rate is above 96 kHz (vecx 187.5 kHz, ClownMDEmu's PSG rate of about 224 kHz) is box-averaged down to at most 64 kHz in the worker; the ready packet reports the reduced rate.
+- **Logs.** 0.7.0 consoles get the libretro log interface (warnings and errors to stderr, 16 KiB at most); Handy reads it without checking the answer.
+- **Beetle SuperGrafx fix** (`tools/retro_patches/sgx.patch`): a CD image that cannot be opened ended the process (an uncaught exception and a write through an unallocated message buffer); now the core reports it and the worker exits with "Retro core rejected the game image".
+- `--capabilities` adds `consoles-0.7`. The existing cores are unchanged.
+
+Built with `--toolchain gcc` like 0.5.0: Gearcoleco without LTO (it dropped the glibc 2.17 pins), Geolith with a static zlib, vecx without its OpenGL renderer. tools/glibc217 gained `fmod`/`fmodf` pins and an `fstat64` shim.
 
 0.6.1: the worker answers `mgu-gamestation-retro --capabilities` with the words of what it can do (`skip-video md-sms-gg`) and exits 0; older workers exit 2 without output. GameStation 0.17.0 had read the version from a `component.json` next to the worker, which the Store does not install, so on the car it never used frames without a picture or BlastEm for Master System / Game Gear. GameStation 0.17.1 asks the worker instead. Nothing else changed.
 
@@ -36,5 +62,13 @@ The child loads one allowlisted sibling library. An eight-byte little-endian hea
 | Supafaust | [642d1d1](https://github.com/libretro/supafaust/tree/642d1d1) | Mednafen snes_faust, threaded PPU (GPL-2.0) |
 | Gambatte | [b14881d](https://github.com/libretro/gambatte-libretro/tree/b14881d) | Game Boy / Color (GPL-2.0) |
 | BlastEm | [b910633](https://github.com/libretro/blastem/tree/b910633) | Mega Drive, Master System, Game Gear; x86-64 JIT, built without LTO (GPL-3.0) |
+| Beetle SuperGrafx | [9c11dcd](https://github.com/libretro/beetle-supergrafx-libretro/tree/9c11dcd) | SuperGrafx, PC Engine and PC Engine CD (CHD); local CD-error patch (GPL-2.0) |
+| Handy | [bc55d46](https://github.com/libretro/libretro-handy/tree/bc55d46) | Atari Lynx (zlib licence) |
+| Gearcoleco | [f5b3014](https://github.com/drhelius/Gearcoleco/tree/f5b3014) | ColecoVision, built without LTO (GPL-3.0) |
+| vecx | [dccff54](https://github.com/libretro/libretro-vecx/tree/dccff54) | Vectrex, software renderer only (GPL-3.0) |
+| Atari800 | [05debff](https://github.com/libretro/libretro-atari800/tree/05debff) | Atari 5200 and 400/800/XL/XE with the built-in Altirra ROMs (GPL-2.0; Altirra ROMs permissive) |
+| PokeMini | [132111b](https://github.com/libretro/PokeMini/tree/132111b) | Pokémon mini with its free BIOS (GPL-3.0) |
+| Geolith | [b165a0d](https://github.com/libretro/geolith-libretro/tree/b165a0d) | Neo Geo AES/MVS (`.neo`) and Neo Geo CD, static zlib (BSD-3-Clause) |
+| ClownMDEmu | [a4e557c](https://github.com/Clownacy/clownmdemu-libretro/tree/a4e557c) | Mega Drive core used for Mega-CD discs, HLE BIOS, CHD/ISO (AGPL-3.0) |
 
-The worker is GPL-2.0-or-later (0.3.0: GPL-2.0-only; widened in 0.4.0 so it can load the GPL-3.0 melonDS core). Each library carries the upstream license alongside it. Exact source archives, including individual third-party notices, are in `tools/retro_sources`. Rebuild with `python3 tools/build_gamestation_retro.py` using Python 3.12+, Zig 0.14.1, GNU make and GNU strip. The 0.5.0 `nds.so`, `n64.so`, `snes.so`, `gb.so`, `md.so` and worker were built with `--toolchain gcc` (GCC 13.3 on glibc 2.39): `tools/glibc217` pins every glibc symbol to a version in glibc 2.17, its own `_start` binds `__libc_start_main@GLIBC_2.2.5`, libstdc++/libgcc are linked statically, and the script rejects any newer symbol version. Run `node tests/gamestation_retro.test.js` on Linux x86-64 to exercise the real child and synthetic NES NROM, MMC1 and MMC3, seven other synthetic cartridges, original SNES, Game Boy, Mega Drive, N64 and DS test programs and an optional original PlayStation ISO. No commercial ROMs or manufacturer firmware are supplied.
+The worker is GPL-2.0-or-later (0.3.0: GPL-2.0-only; widened in 0.4.0 so it can load the GPL-3.0 melonDS core; the same goes for the GPL-3.0 and AGPL-3.0 cores of 0.7.0). Each library carries the upstream license alongside it. Exact source archives, including individual third-party notices, are in `tools/retro_sources`. Rebuild with `python3 tools/build_gamestation_retro.py` using Python 3.12+, Zig 0.14.1, GNU make and GNU strip. The 0.5.0 `nds.so`, `n64.so`, `snes.so`, `gb.so`, `md.so` and worker were built with `--toolchain gcc` (GCC 13.3 on glibc 2.39): `tools/glibc217` pins every glibc symbol to a version in glibc 2.17, its own `_start` binds `__libc_start_main@GLIBC_2.2.5`, libstdc++/libgcc are linked statically, and the script rejects any newer symbol version. The 0.7.0 cores were built the same way. Run `node tests/gamestation_retro.test.js` on Linux x86-64 to exercise the real child and synthetic NES NROM, MMC1 and MMC3, seven other synthetic cartridges, small homebrew-style programs for Lynx, Vectrex, Pokémon mini, ColecoVision (with a stand-in OS-7), Atari 5200/800, SuperGrafx and a header-only Mega-CD disc, the missing-BIOS and broken-CHD errors, original SNES, Game Boy, Mega Drive, N64 and DS test programs and an optional original PlayStation ISO. No commercial ROMs or manufacturer firmware are supplied.

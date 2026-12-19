@@ -252,9 +252,74 @@ function play(id, bytes, save, name) {
     }).then(result => { game.stop(); return result; }, error => { game.stop(); throw error; });
 }
 
+/** Retro Cores 0.7.0 programs: [id, file name, bytes, env]. Small homebrew-style images, no game code. */
+function consoleFixtures(dir) {
+    const bios = path.join(dir, 'bios07');
+    fs.mkdirSync(bios);
+    // Lynx: BS93 homebrew that sets palette entry 0 to green, then loops.
+    const lynxCode = Buffer.from('a90f8da0fd80fe', 'hex');
+    const lynx = Buffer.concat([Buffer.from([0x80, 0x08, 0x02, 0x00, 0, 10 + lynxCode.length]), Buffer.from('BS93'), lynxCode]);
+    // ColecoVision with a stand-in OS-7 that jumps through the cartridge vector; the cartridge sets a blue backdrop.
+    const os7 = Buffer.alloc(8192);
+    Buffer.from('2a0a80e9', 'hex').copy(os7);
+    fs.writeFileSync(path.join(bios, 'colecovision.rom'), os7);
+    const col = Buffer.alloc(8192);
+    col[0] = 0xaa; col[1] = 0x55; col.writeUInt16LE(0x8024, 10);
+    Buffer.from('3e04d3bf3e87d3bf3ec0d3bf3e81d3bf18fe', 'hex').copy(col, 0x24);
+    // Atari 5200: 32 KiB cartridge, $BFFD=$FF skips the title; background colour $34, loop.
+    const a52 = Buffer.alloc(32768);
+    Buffer.from('a9348d0c008d1ac04c0540', 'hex').copy(a52); a52[0x7ffd] = 0xff; a52.writeUInt16LE(0x4000, 0x7ffe);
+    // Atari 8-bit XEX at $2000: border colour $34, loop.
+    const xcode = Buffer.from('a9348dc8024c0520', 'hex');
+    const xex = Buffer.concat([Buffer.from([0xff, 0xff, 0x00, 0x20, xcode.length - 1, 0x20]), xcode, Buffer.from([0xe0, 0x02, 0xe1, 0x02, 0x00, 0x20])]);
+    // SuperGrafx: a loop at $E000.
+    const sgx = Buffer.alloc(8192, 0xea);
+    Buffer.from('4c00e0', 'hex').copy(sgx); Buffer.from('00e000e000e000e000e0', 'hex').copy(sgx, sgx.length - 10);
+    // Pokemon mini: a blank cartridge (the free BIOS shows its screen); Vectrex: no header, the BIOS game runs.
+    const pm = Buffer.alloc(65536, 0xff);
+    pm.write('MN', 0x2100);
+    // Mega-CD: a data disc with only the Sega CD system header (ClownMDEmu's HLE BIOS boots it).
+    const iso = Buffer.alloc(2048 * 64);
+    iso.write('SEGADISCSYSTEM  ', 0); iso.write('SEGA MEGA DRIVE ', 0x100);
+    const file = (name, bytes) => { fs.writeFileSync(path.join(dir, name), bytes); return path.join(dir, name); };
+    const env = {GS_SYSTEM_DIR: bios, GS_SAVE_DIR: dir};
+    return {bios, env, list: [
+        ['lynx', 'test.lnx', lynx, env], ['vectrex', 'test.vec', Buffer.alloc(8192, 0xff), env],
+        ['pokemini', 'test.min', pm, env], ['coleco', 'test.col', col, env],
+        ['a5200', 'test.a52', file('test.a52', a52), env], ['a800', 'test.xex', file('test.xex', xex), env],
+        ['sgx', 'test.sgx', file('test.sgx', sgx), env], ['megacd', 'test.iso', file('test.iso', iso), env]]};
+}
+
+/** Run a Retro Cores 0.7.0 console through RetroGame for `count` frames: {image, frames, sound, rate}. */
+function runConsole(id, name, source, env, count) {
+    let game, frames = 0, image = null, sound = false;
+    return new Promise((resolve, reject) => {
+        const options = {name, env, helper: worker, canRun: () => frames < count, pads: () => [{}, {}],
+            onError: message => reject(new Error(message)),
+            onFrame: pcm => {
+                if (pcm && pcm.left.some(value => value !== 0)) sound = true;
+                if (++frames === count) resolve({image, frames, sound, fps: game.frameMs ? 1000 / game.frameMs : 0});
+            }};
+        game = new RetroGame(id, source, (pixels, w, h) => { image = {pixels, w, h}; }, options);
+        game.tick();
+    }).then(result => { game.stop(); return result; }, error => { game.stop(); throw error; });
+}
+/** Node 8 has no assert.rejects. */
+function fails(promise, pattern, message) {
+    return promise.then(() => assert.fail(message + ': expected an error'), error => assert.ok(pattern.test(error.message), message + ': ' + error.message));
+}
+function share(image, rgb) {
+    let n = 0;
+    for (let i = 0; i < image.pixels.length; i += 4)
+        if (image.pixels[i] === rgb[0] && image.pixels[i + 1] === rgb[1] && image.pixels[i + 2] === rgb[2]) n++;
+    return n / (image.w * image.h);
+}
+
 async function test() {
     assert.strictEqual(maxRom('gba'), 32 * 1024 * 1024);
     assert.strictEqual(maxRom('nes'), 8 * 1024 * 1024);
+    assert.throws(() => byId.lynx.create(Buffer.alloc(16), () => {}, {name: 'x.lnx', helper: '/nonexistent/mgu-gamestation-retro'}),
+        /needs GameStation Retro Cores 0\.7\.0/, 'an older tool without the core: update hint');
     assert.ok(mask({a: true}, 'a26') & 1, 'one Atari fire button');
     assert.strictEqual(mask({rRight: true}, 'vb'), 1 << 15);
     assert.strictEqual(mask({rDown: true}, 'ws'), 1 << 12);
@@ -262,6 +327,10 @@ async function test() {
     assert.strictEqual(mask({a: true, b: true, c: true, start: true}, 'md'), 1 | 256 | 2048 | 8, 'BlastEm A/B/C');
     assert.strictEqual(mask({a: true, b: true, l2: true, r: true, l: true}, 'n64'), 1 | 2 | 4096 | 8192 | 4, 'N64 A, B, Z, R, L');
     assert.strictEqual(mask({rUp: true, rDown: true, rLeft: true, rRight: true, up: true}, 'n64'), 0xf00, 'C buttons; D-pad is the stick');
+    assert.strictEqual(mask({a: true, b: true}, 'a800'), 1 | 256, 'Atari800: fire is RetroPad B');
+    assert.strictEqual(mask({a: true, b: true, c: true, x: true, select: true, y: true}, 'neogeo'), 1 | 256 | 2 | 512 | 4, 'Neo Geo A-D, coin');
+    assert.strictEqual(mask({a: true, b: true, c: true, start: true}, 'megacd'), 2 | 1 | 256 | 8, 'ClownMDEmu A/B/C');
+    assert.strictEqual(mask({c: true, l: true, select: true, a: true}, 'pokemini'), 1 << 11 | 1 << 10 | 256, 'Pokemon mini C, shake, no power');
     assert.deepStrictEqual(stick({up: true}), [0, -0x7fff, 0, 0]);
     assert.deepStrictEqual(stick({down: true, right: true}), [22937, 22937, 0, 0], 'diagonal inside the octagon');
     const analog = {up: true}; Object.defineProperty(analog, 'axes', {value: [0.5, 0.25]});
@@ -325,6 +394,37 @@ async function test() {
         console.log('ok: experimental core ' + id + ', RGBA, PCM, pause/resume');
     }
     if (process.platform !== 'linux' || process.arch !== 'x64') return;
+
+    // Retro Cores 0.7.0: each console starts from its homebrew image; missing BIOS files and bad discs fail cleanly.
+    const dir07 = fs.mkdtempSync(path.join(os.tmpdir(), 'gs-retro07-'));
+    try {
+        const {bios, env, list} = consoleFixtures(dir07);
+        const expect = {lynx: [160, 102], vectrex: [330, 410], pokemini: [384, 256], coleco: [256, 192], a5200: [400, 300],
+            a800: [400, 300], sgx: [256, 243], megacd: [320, 224]};
+        for (const [id, name, source, extra] of list) {
+            if (Buffer.isBuffer(source)) assert.ok(validRom(id, name, source), id + ' fixture is a valid image');
+            const result = await runConsole(id, name, source, extra, 90);
+            assert.deepStrictEqual([result.image.w, result.image.h], expect[id], id + ' picture size');
+            if (id === 'lynx') assert.ok(share(result.image, [0, 255, 0]) > 0.9, 'Lynx palette write shows green');
+            if (id === 'coleco') assert.ok(share(result.image, [0x52, 0x55, 0xe6]) > 0.9, 'ColecoVision backdrop is dark blue');
+            if (id === 'a5200' || id === 'a800') assert.ok(share(result.image, [0x5a, 0x28, 0x00]) > 0.1, id + ' colour register write');
+            if (id === 'vectrex') assert.ok(share(result.image, [255, 255, 255]) > 0.01 && result.sound, 'Vectrex BIOS draws vectors with sound');
+        }
+        await fails(runConsole('coleco', 'test.col', list[3][2], {GS_SYSTEM_DIR: dir07}, 5), /ColecoVision ROM|rejected/,
+            'ColecoVision without its BIOS');
+        const neo = path.join(dir07, 'test.neo'), chd = path.join(dir07, 'test.chd');
+        fs.writeFileSync(neo, Buffer.alloc(4096)); fs.writeFileSync(chd, Buffer.alloc(4096));
+        await fails(runConsole('neogeo', 'test.neo', neo, env, 5), /bios|rejected/i, 'Neo Geo without its BIOS');
+        await fails(runConsole('pcecd', 'test.chd', chd, env, 5), /CD|rejected/, 'PC Engine CD with a broken CHD');
+        assert.strictEqual(rawRun('sgx', 'relative.sgx', Buffer.alloc(0), [0]).status, 2, 'file cores need an absolute path');
+        assert.strictEqual(rawRun('megacd', '/x/game.bin', Buffer.alloc(0), [0]).status, 2, 'Mega-CD takes only .chd and .iso');
+        fs.readdirSync(bios).forEach(n => fs.unlinkSync(path.join(bios, n)));
+        fs.rmdirSync(bios);
+        console.log('ok: Retro Cores 0.7.0 Lynx, Vectrex, Pokemon mini, ColecoVision, Atari 5200/800, SuperGrafx, Mega-CD; BIOS and disc errors');
+    } finally {
+        fs.readdirSync(dir07).forEach(n => fs.unlinkSync(path.join(dir07, n)));
+        fs.rmdirSync(dir07);
+    }
     // Native SNES (Supafaust), Game Boy (Gambatte) and Mega Drive (BlastEm): each program paints red or black.
     const natives = [['snes', snesFixture(), [256, 224], [255, 0, 0]], ['gb', gbFixture(), [160, 144], [0, 0, 0]],
         ['md', mdFixture(), [256, 224], [255, 0, 0]]];
@@ -436,4 +536,4 @@ async function test() {
 }
 
 if (require.main === module) test().catch(error => { console.error(error); process.exitCode = 1; });
-module.exports = {fixtures, nesBattery, play, ndsFixture, playDirect, gbFixture, snesFixture, mdFixture, n64Fixture, sega8Fixture, rawRun};
+module.exports = {fixtures, consoleFixtures, nesBattery, play, ndsFixture, playDirect, gbFixture, snesFixture, mdFixture, n64Fixture, sega8Fixture, rawRun};

@@ -42,6 +42,10 @@ __asm__(".symver __lxstat,__lxstat@GLIBC_2.2.5");
 HIDDEN int stat(const char *p, struct stat *b) { return __xstat(1, p, b); }
 HIDDEN int fstat(int f, struct stat *b) { return __fxstat(1, f, b); }
 HIDDEN int lstat(const char *p, struct stat *b) { return __lxstat(1, p, b); }
+/* x86-64: struct stat64 is struct stat (Gearcoleco calls fstat64). */
+extern int __fxstat64(int, int, struct stat64 *);
+__asm__(".symver __fxstat64,__fxstat64@GLIBC_2.2.5");
+HIDDEN int fstat64(int f, struct stat64 *b) { return __fxstat64(1, f, b); }
 
 /* Used by the statically linked libstdc++/libgcc (built against newer glibc). */
 #include <errno.h>

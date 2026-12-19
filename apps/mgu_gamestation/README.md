@@ -1,10 +1,37 @@
-# Game Station 0.17.2
+# Game Station 0.18.0
 
 GameStation runs retro games offline on BMW iDrive 7 with the MGU Node.js 8 OAP runtime. The BMW screen renders the games. The app-menu icon uses 98 × 81 visible artwork centred in its 140 × 140 transparent canvas. Phones provide controls and ROM management over the car's local Wi-Fi. Bring your own legally obtained ROMs.
 
 ## Passenger play while moving
 
 Enable **Settings → Passenger play while moving (phone)** to let passengers continue playing on the centre display with a paired phone or a gamepad connected to that phone. The option defaults to off. While moving, the app temporarily switches iDrive gameplay to phone input and restores your controller setup once parked. The centre display and phone show the passenger-play status. Cluster and HUD mirroring, speaker and GPU tests, and manual save-state controls stay parked-only. A missing, invalid or stale speed signal pauses the game in either mode.
+
+## New in 0.18.0: eleven more consoles, BIOS files from the phone
+
+GameStation 0.18.0 requires **GameStation Retro Cores 0.7.0**. New consoles, all marked experimental:
+
+| Console | Core | Game files | BIOS (phone → Games → BIOS files) |
+|---|---|---|---|
+| PC Engine SuperGrafx | Beetle SuperGrafx | `.sgx` | – |
+| PC Engine CD / TurboGrafx-CD | Beetle SuperGrafx | `.chd` | `syscard3.pce` (required) |
+| Atari Lynx | Handy | `.lnx` | `lynxboot.img` (optional) |
+| ColecoVision | Gearcoleco | `.col` | `colecovision.rom` (required) |
+| Vectrex | vecx | `.vec` | – (Mine Storm built in) |
+| Atari 5200 | Atari800 | `.a52` | – (Altirra OS built in) |
+| Atari 400/800/XL/XE | Atari800 | `.xex`, `.atr`, `.car` | – (Altirra OS built in) |
+| Pokémon mini | PokeMini | `.min` | `bios.min` (optional) |
+| Neo Geo AES / MVS | Geolith | `.neo` (up to 256 MiB) | `aes.zip` or `neogeo.zip` (required) |
+| Neo Geo CD | Geolith | `.chd` | `neocdz.zip` (required) |
+| Sega Mega-CD / Sega CD | ClownMDEmu | `.chd`, `.iso` (data discs) | – (HLE BIOS) |
+
+- **BIOS files.** The phone's Games panel has a **BIOS files** section: pick the file under its usual name (any letter case); the name says which console it is for, its size (or zip header) is checked, and it is stored in `data/bios/<console>`. The list shows which files each console has and which are missing. A console whose required BIOS is missing does not start and says which file to add. Bring your own BIOS dumps; none are included.
+- **Disc images for several consoles.** `.chd` fits PlayStation, PC Engine CD, Neo Geo CD and Mega-CD, `.iso` PlayStation and Mega-CD: the phone asks which console the file is for, and the car checks the image (CHD header, the Mega-CD system ID, the `.neo` header).
+- **Saves.** SuperGrafx, PC Engine CD and ColecoVision keep battery saves like the other consoles. Lynx, Pokémon mini, Neo Geo (memory card), Neo Geo CD and Mega-CD (backup RAM) write their own save files into `data/saves/<console>` when the game ends, like the DS.
+- **Buttons.** The phone pad shows each console's names: I / II / RUN on PC Engine consoles, OPT 1 / OPT 2 / PAUSE on the Lynx, the keypad 1–4 / * / # on the ColecoVision, buttons 1–4 on the Vectrex, FIRE / OPTION on the Atari computers, C / SHAKE on the Pokémon mini, A–D and COIN on the Neo Geo. Paired controllers follow RetroArch's layout (Neo Geo A–D on bottom, right, left, top).
+- With 28 consoles the overview has three pages.
+- **Older Retro Cores tool.** A new console with Retro Cores 0.6.x installed says that it needs Retro Cores 0.7.0 from the MGU Store instead of failing in the core.
+
+Tested on an x86-64 PC with small test programs: Lynx, Vectrex, Pokémon mini, ColecoVision, Atari 5200/800, SuperGrafx and a Mega-CD disc header start and run at 0.2–1.7 ms per frame. Real PC Engine CD, Neo Geo and Neo Geo CD games (they need their BIOS) and Mega-CD game speed on the MGU are not tested yet. Left out on purpose: home computers that need a keyboard (C64, Amiga, DOS), the Jaguar (too slow without a JIT for the MGU's Atom), and the 32X (its only libretro core, PicoDrive, is non-commercial).
 
 ## New in 0.17.2: car sound no longer fails at the endpoint check
 
@@ -234,7 +261,6 @@ A Node 8.17 sampling profile of the JS path attributed approximately 69% to the 
 - **Nintendo 64 with a GPU renderer.** 0.11.0 runs N64 in software. GLideN64 or paraLLEl-RDP would need an EGL/GLES (or Vulkan) context in the helper; whether the MGU grants one to a Store tool is open.
 - **Nintendo DS.** A phone stylus is still missing; head-unit timing of 3D games is open.
 - **PlayStation 2, PSP, GameCube and Wii.** PCSX2, PPSSPP and Dolphin are separate native emulator projects. Rendering backends, architecture requirements, storage and sustained performance would need testing on the target. Wii also needs controller mapping for pointer or motion input. The GameStation renderer receives software frames from its cores.
-- **Pokémon Mini.** The PokeMini test core booted locally. Its GPL-3.0-or-later license calls for a separate compatibility review before combining it with this GPL-2.0 worker. [PokeMini license](https://github.com/libretro/PokeMini/blob/132111b/LICENSE)
 - **SG-1000 and other cartridge platforms.** Future candidates can use the same native frontend after a compatible core and license review. [EmulatorJS core mapping](https://github.com/EmulatorJS/EmulatorJS/blob/5a65bde/data/src/consts.js)
 
 ## Source and local verification

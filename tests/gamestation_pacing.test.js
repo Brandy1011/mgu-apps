@@ -78,7 +78,7 @@ async function test() {
         assert.strictEqual(helperCanSkip(capable), true);
         assert.strictEqual(helperCanSkip(path.join(dir, 'missing')), false, 'no helper, no capabilities');
         const bundled = path.join(__dirname, '../native/gamestation-retro/mgu-gamestation-retro');
-        assert.deepStrictEqual(helperCapabilities(bundled), ['skip-video', 'md-sms-gg'], 'the bundled helper answers');
+        assert.deepStrictEqual(helperCapabilities(bundled), ['skip-video', 'md-sms-gg', 'consoles-0.7'], 'the bundled helper answers');
         for (const [helper, expected] of [[old, false], [capable, true]]) {
             const game = new RetroGame('snes', Buffer.alloc(0), () => {}, {name: 'x.sfc', helper, canRun: () => false, onError: () => {}});
             game.stop();

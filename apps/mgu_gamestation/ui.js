@@ -156,6 +156,10 @@ function makeUi(G, colors) {
         gg: ['#3a8f8f', '8-bit handheld'], a26: ['#9a6a3a', 'Classic console'], a78: ['#8a4a2a', 'Classic console'],
         pce: ['#e05a2a', 'Home console'], vb: ['#b0202a', '3D handheld'], ws: ['#2f8fb0', 'Handheld'], ngp: ['#3f4fa0', 'Handheld'],
         chip8: ['#4a8f6a', 'Interpreter programs'],
+        sgx: ['#d04a3a', 'Enhanced PC Engine'], pcecd: ['#c86a2a', 'CD add-on'], lynx: ['#b8862a', 'Colour handheld'],
+        coleco: ['#4a5a7a', '8-bit home console'], vectrex: ['#5a6a5a', 'Vector display console'], a5200: ['#7a5a3a', 'Classic console'],
+        a800: ['#8a6a4a', 'Home computer'], pokemini: ['#2a9ad0', 'Tiny handheld'], neogeo: ['#c8a02a', 'Arcade at home'],
+        neocd: ['#a8862a', 'Arcade on CD'], megacd: ['#3a5ad0', 'CD add-on'],
     };
     const HOME_COLS = 5, HOME_ROWS = 2, HOME_SIZE = HOME_COLS * HOME_ROWS, SHELF = 360;
     function drawHome(cv, t, m, a) {

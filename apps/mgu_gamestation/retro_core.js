@@ -2,11 +2,15 @@
 
 const {spawn, spawnSync} = require('child_process');
 const fs = require('fs');
+const path = require('path');
 
 const HELPER = '/var/opt/mgu-gamestation-retro/current/mgu-gamestation-retro';
 const HEADER = 24, MAX_AUDIO = 4096, MAX_SAVE = 512 * 1024, MAX_DIRECT = 2048;
-// Cores given a file path instead of a piped image: a disc, or a DS/N64 cartridge the helper maps.
-const BY_PATH = ['ps1', 'nds', 'n64'];
+// Cores given a file path instead of a piped image: a disc, a DS/N64 cartridge the helper maps, or (Retro
+// Cores 0.7.0) a core that opens the file itself.
+const BY_PATH = ['ps1', 'nds', 'n64', 'sgx', 'pcecd', 'a5200', 'a800', 'neogeo', 'neocd', 'megacd'];
+// Cores that write their own save files when the game is unloaded: they get time to finish on quit.
+const CORE_SAVES = ['nds', 'lynx', 'pokemini', 'neogeo', 'neocd', 'megacd'];
 // Extra request bytes after the two pad masks: DS touch screen, N64 analog sticks.
 const EXTRA = {nds: 8, n64: 16};
 const FULL = 0x7fff;
@@ -47,6 +51,22 @@ function mask(pad, id) {
         bits = (pad.a ? 1 : 0) | (pad.b ? 2 : 0) | (pad.start ? 8 : 0) | (pad.l ? 4 : 0) |
             (pad.l2 ? 1 << 12 : 0) | (pad.r ? 1 << 13 : 0) | (pad.rUp ? 1 << 9 : 0) |
             (pad.rDown ? 1 << 8 : 0) | (pad.rLeft ? 1 << 10 : 0) | (pad.rRight ? 1 << 11 : 0);
+    }
+    if (id === 'a5200' || id === 'a800') {
+        // Atari800: the joystick trigger is RetroPad B (A is the 5200's second button), as on the 2600 card.
+        bits = (bits & ~257) | (pad.a ? 1 : 0) | (pad.b ? 256 : 0);
+    }
+    if (id === 'neogeo' || id === 'neocd') {
+        // Geolith: Neo Geo A/B/C/D are RetroPad B/A/Y/X; Select is the coin slot.
+        bits = (bits & 0xfc) | (pad.a ? 1 : 0) | (pad.b ? 256 : 0) | (pad.c ? 2 : 0) | (pad.x ? 512 : 0);
+    }
+    if (id === 'megacd') {
+        // ClownMDEmu: Mega Drive A/B/C are RetroPad Y/B/A.
+        bits = (bits & 0xf8) | (pad.a ? 2 : 0) | (pad.b ? 1 : 0) | (pad.c ? 256 : 0);
+    }
+    if (id === 'pokemini') {
+        // PokeMini: C is RetroPad R, Shake is L; Select (power off) is never sent.
+        bits = (bits & 0x5f1) | (pad.c ? 1 << 11 : 0);
     }
     if (id === 'ws') {
         if (pad.rUp) bits |= 1 << 13;
@@ -100,6 +120,9 @@ function helperCanSkip(helper) { return helperCapabilities(helper).includes('ski
 // One isolated libretro process per game. At most one frame request is in flight.
 class RetroGame {
     constructor(id, bytes, paint, opts) {
+        // opts.coreFile: the core the helper loads for this console (absent from an older Retro Cores tool).
+        if (opts.coreFile && !fs.existsSync(path.join(path.dirname(opts.helper || HELPER), opts.coreFile)))
+            throw new Error(opts.coreMissing || 'missing core ' + opts.coreFile);
         this.asynchronous = true;
         this.paint = paint;
         this.opts = opts;
@@ -291,8 +314,8 @@ class RetroGame {
             if (!file) return;
             try { require('fs').unlinkSync(file); } catch (_) { /* the helper removed it */ }
         };
-        if (this.id === 'nds' && child.exitCode === null && !child.killed) {
-            // The DS core writes its cartridge save while unloading: end input, then allow it a moment.
+        if (CORE_SAVES.includes(this.id) && child.exitCode === null && !child.killed) {
+            // The core writes its save files while unloading: end input, then allow it a moment.
             const timer = setTimeout(() => { child.kill('SIGKILL'); cleanup(); }, 2000);
             child.once('close', () => { clearTimeout(timer); cleanup(); });
             child.stdin.end();
@@ -304,4 +327,4 @@ class RetroGame {
     }
 }
 
-module.exports = {RetroGame, HELPER, mask, stick, BY_PATH, helperCapabilities, helperCanSkip, SKIP_VIDEO, MAX_SKIP, CATCH_UP};
+module.exports = {RetroGame, HELPER, mask, stick, BY_PATH, CORE_SAVES, helperCapabilities, helperCanSkip, SKIP_VIDEO, MAX_SKIP, CATCH_UP};

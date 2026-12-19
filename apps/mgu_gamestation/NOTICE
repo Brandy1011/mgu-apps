@@ -50,5 +50,7 @@ in the same source repository as the app for review and redistribution.
 
 The separately packaged mgu-gamestation-retro tool contains FCEUmm, gpSP, Stella 2014,
 ProSystem, Beetle PCE Fast, Beetle VB, Beetle WonderSwan, Beetle NGP, PCSX ReARMed,
-melonDS, ParaLLEl N64, Supafaust, Gambatte and BlastEm. See that tool
-and tools/retro_sources for licenses and corresponding source.
+melonDS, ParaLLEl N64, Supafaust, Gambatte, BlastEm and (0.7.0) Beetle SuperGrafx,
+Handy, Gearcoleco, vecx, Atari800 with the Altirra ROM replacements, PokeMini,
+Geolith and ClownMDEmu. See that tool and tools/retro_sources for licenses and
+corresponding source.
