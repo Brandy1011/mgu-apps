@@ -26,7 +26,7 @@ mgu.run({
     async start(ctx) {
         const log = ctx.log;
         const ui = makeUi(G, kitCanvas);
-        const diagnostics = new Diagnostics(ctx.dataDir, ctx.spec && ctx.spec.version || '0.4.8');
+        const diagnostics = new Diagnostics(ctx.dataDir, ctx.spec && ctx.spec.version || '0.4.9');
         const record = (level, event, detail) => diagnostics.add(level, event, detail);
         const guard = new ParkedGuard();
         const links = new LinkStore(ctx.dataDir);
@@ -360,7 +360,7 @@ mgu.run({
                 Object.assign(row, {state:'bad', value:'aplay is missing on the MGU: tap Fix to use the car speakers', run:useCarSpeakers});
             if (!service) return Object.assign(row, {state:'bad', value:'Audio service mgu-gamestation-audio missing: update Video Hub in the MGU Store'});
             const via = want === 'alsa' ? ' (ALSA has no aplay here)' : '';
-            if (routeError) return Object.assign(row, {state:'bad', value:'Car speakers' + via + ': ' + routeError,
+            if (routeError) return Object.assign(row, {state:'bad', value:'Car speakers' + via + '  ·  not connected (' + routeError + ')',
                 run:() => { routeError = ''; route.taken = false; say('Car audio is tried again with the next video.'); }});
             return Object.assign(row, {state:'ok', value:'Car speakers' + via + (route.owner ? '  ·  connected' : '  ·  connects when a video plays')});
         }

@@ -1,7 +1,16 @@
-# MGU Video Hub 0.4.8 (experimental)
+# MGU Video Hub 0.4.9 (experimental)
 
 An independent BMW iDrive 7 / MGU video app in `NamelsMissing/mgu-apps`.
 UI language: English. It never writes to vehicle control units.
+
+## What changed in 0.4.9
+
+- **The car-speaker check no longer times out.** Up to 0.4.8 every sound attempt ended with `Car audio: ALSA endpoint: probe timed out` (G31 log with 0.4.7, issue #24 with 0.4.5), the picture played without sound. Measured on an MGU (see Game Station 0.17.2): the SmartX endpoint `CarLifeMedia_CF_48_STEREO` opens and negotiates in about 50 ms, with or without a connected route. But the PCM helper, started by the audio service as `nobody`, stayed alive for another 10 s, because BMW's logging library retries at exit. Video Hub waited for that exit and gave up after 1.8 s (0.4.8: 5 s). The check now succeeds at the helper's status line.
+- **0.4.8 was based on a wrong guess** (the port answers only after the connect). The endpoint is checked **before** the route is connected again, so a failing check never takes the speakers from the radio.
+- **Releasing the route waits up to 3 s** for AudioManager to confirm the disconnect (was 360 ms).
+- Requires **GameStation PCM Output 0.4.1**: the helper ends at once after closing the endpoint.
+- The Connection page says plainly that the car speakers are not connected yet and shows the failed step in brackets, e.g. *Car speakers · not connected (ALSA endpoint: …)*. Before, the error text read like the audio source.
+- Not yet confirmed in a car: the sound through the connected CarLifeMedia route itself. If it stays silent, the log now gets past the check (`audio.car_connected`).
 
 ## What changed in 0.4.8
 

@@ -123,7 +123,7 @@
       "id": "mgu_video_hub",
       "kind": "app",
       "title": "MGU Video Hub",
-      "version": "0.4.8",
+      "version": "0.4.9",
       "path": "apps/mgu_video_hub",
       "icon": "icon.png",
       "mguHmi": [
@@ -136,7 +136,7 @@
         "mgu-video-net": "0.1.0",
         "mgu-video-ffmpeg": "1.0.0",
         "mgu-video-ytdlp": "1.1.1",
-        "mgu-gamestation-audio": "0.4.0"
+        "mgu-gamestation-audio": "0.4.1"
       },
       "build": {
         "python": "tools/build_store_app.py",
