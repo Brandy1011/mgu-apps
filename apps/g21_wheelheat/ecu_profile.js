@@ -35,7 +35,8 @@ const ABSENT_GAP_MS = 20000;
 const ABSENT_RUNS = 2;
 const MAX_RAW_BYTES = 255;
 const DID = { wheel: 0xD074, driver: 0xE432, passenger: 0xE430, seatCoded: 0xE434 };
-// Seat modules FAS_G11 / BFS_G11 and IHKA_G05 (docs/sgbd-seat-heating.md).
+// Seat modules FAS_G11 / BFS_G11 and IHKA_G05 / IHKA_G11 (docs/sgbd-seat-heating.md;
+// RES_0xD8DB_D is identical in both IHKA PRGs).
 const MODULE_DID = { seat: 0xD714, coded: 0xD701 };
 const SEAT_MODULES = {
     driver: { id: 'SMFA', addr: 0x6D, name: 'Seat module driver', index: '0F21F0',
@@ -58,7 +59,7 @@ const SGBD = {
     0x6E: { '0F21F0': 'BFS_G11', '0F2CB0': 'BFS_I20', '0F1960': 'BFS_12', '0F1220': 'BFS_01' },
     0x78: { '0F2830': 'IHKA_G05', '0F2838': 'IHKA_G09', '0F21B0': 'IHKA_G11' },
 };
-const DECODES = new Set(['FAS_G11', 'BFS_G11', 'IHKA_G05']);
+const DECODES = new Set(['FAS_G11', 'BFS_G11', 'IHKA_G05', 'IHKA_G11']);
 const sgbdName = (addr, index) => (SGBD[addr] && SGBD[addr][index]) || null;
 
 const CANDIDATES = [
@@ -283,7 +284,7 @@ function decodeModuleSeat(payload) {
     return out;
 }
 
-/** IHKA_G05 RES_0xD8DB_D (28 bytes): bytes 19/20 front left/right level. */
+/** IHKA_G05 / IHKA_G11 RES_0xD8DB_D (28 bytes): bytes 19/20 front left/right level. */
 function decodeIhkaSeats(payload) {
     if (!Array.isArray(payload) || payload.length < 21) return null;
     const lvl = n => [0, 1, 2, 3].includes(n) ? n : null;

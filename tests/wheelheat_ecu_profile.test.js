@@ -379,3 +379,14 @@ test('issue #28: every blocked seat-module condition is named', async () => {
     assert.match(notes[0], /^Driver seat: seat-module - .*; experimental SMFA control blocked: BDC variant BDC not verified$/);
     assert.equal(cfg.seatDriver, false);
 });
+
+test('issue #28: IHKA_G11 D8DB seat levels are decoded (layout identical to IHKA_G05)', async () => {
+    const c = car(Object.assign({}, G30, { '6d:d714': pos(0xD714, 2, 31, 40, 29, 35, 0, 0, 0),
+        '6e:d714': pos(0xD714, 0, 12, 0, 11, 0, 0, 0, 0), '78:d8db': D8DB(2, 0) }));
+    const p = await E.detect(c.probe, { now: 1000 });
+    assert.equal(p.ecus.IHKA.sgbd, 'IHKA_G11');
+    const s = await E.readSeatSources(c.probe, p);
+    assert.equal(s.IHKA.validity, 'valid');
+    assert.deepEqual([s.IHKA.decoded.left, s.IHKA.decoded.right], [2, 0]);
+    assert.equal(s.comparison.verdict, 'consistent');
+});

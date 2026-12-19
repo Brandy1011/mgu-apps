@@ -106,7 +106,7 @@ Settings: **Rear window heating** / **Rear window duration** (default 6 min) and
 until switched on and need **Automatic heating on cold startup**. They start in the same
 cold start as the seats and wheel (temperature limit, parking time, start window).
 
-How it works (IHKA_G05.prg, address `0x78`):
+How it works (IHKA_G05.prg / IHKA_G11.prg, address `0x78`):
 
 - Status: `22 D8DB` byte 5 (`STAT_KLIMA_VORN_PRG_HHS_EIN`) and byte 6 (`..._HFS_EIN`):
   0 off, 1 on, 2 pulsed, 255 invalid.
@@ -122,9 +122,9 @@ How it works (IHKA_G05.prg, address `0x78`):
   once more to switch off. The vehicle may also switch the heaters off by itself earlier.
 - If the press reply reports the windscreen button as *not installed*, the windscreen is
   skipped for that drive.
-- Only IHKA_G05 (index `0F2830`) is used: the app reads `22 F150` once per drive before the
-  first press. Other variants (IHKA_G09, IHKA_G11 in the G30, unknown) are skipped, because
-  their status bytes and button codes are not verified (0.6.2).
+- Only IHKA_G05 (index `0F2830`) and IHKA_G11 (`0F21B0`, G30/G11; identical tables, 0.6.3) are used:
+  the app reads `22 F150` once per drive before the first press. Other variants (IHKA_G09, unknown)
+  are skipped, because their status bytes and button codes are not verified.
 
 Log entries start with `WINDOW` (`WINDOW PRESS`, `WINDOW ON`, `WINDOW OFF`, `WINDOW SKIP`, ...)
 and carry the raw IHKA replies. Not yet tested on the car: whether the IHKA accepts the

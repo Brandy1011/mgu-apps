@@ -155,9 +155,19 @@ test('above the temperature limit or outside the start window nothing happens', 
     assert.equal(late.presses.length, 0);
 });
 
-test('only IHKA_G05 is used: IHKA_G11 (G30) and unknown variants are skipped without a press', async t => {
+test('IHKA_G11 (G30) has the IHKA_G05 layout and switches both windows', async t => {
     t.mock.timers.enable({ apis: ['Date'], now: T0 });
-    for (const [index, name] of [['0F21B0', 'IHKA_G11'], ['0F2838', 'IHKA_G09'], ['0F9999', 'unknown variant']]) {
+    const io = car({ identity: '0F21B0' });
+    await run(t, io, { seconds: 60 });
+    assert.deepEqual(io.presses, [0x02, 0x1A]);
+    assert.equal(io.state.rear, 1);
+    assert.equal(io.state.front, 1);
+    assert.ok(io.events.some(e => /^WINDOW IHKA IHKA_G11 \(0F21B0\) verified/.test(e)));
+});
+
+test('IHKA_G09 and unknown variants are skipped without a press', async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: T0 });
+    for (const [index, name] of [['0F2838', 'IHKA_G09'], ['0F9999', 'unknown variant']]) {
         const io = car({ identity: index });
         const wh = await run(t, io, { seconds: 90 });
         assert.equal(io.presses.length, 0, index);

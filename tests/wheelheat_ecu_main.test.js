@@ -969,16 +969,37 @@ test('issue #28: an unverified BDC variant names the reason on screen and in the
     assert.match(app.screen().join("\n"), /Skipped: SMFA: BDC variant BDC not verified/);
 });
 
-test('issue #28: window heating is skipped on an IHKA_G11 (G30) without any button press', async t => {
+test('issue #28: G30 with IHKA_G11 switches rear window and windscreen by IHKA button', async t => {
     withTimers(t);
-    let routines = 0;
-    const car = Object.assign(renewableSeats(), G30_IDS, { routine() { routines++; return null; },
-        '78:d8db': pos(0xD8DB, ...new Array(28).fill(0)) });
+    const heat = { 0x02: 0, 0x1A: 0 };
+    const car = Object.assign(renewableSeats(), G30_IDS, {
+        '78:d8db': () => pos(0xD8DB, ...Array.from({ length: 28 }, (_, i) => i === 5 ? heat[0x02] : i === 6 ? heat[0x1A] : 0)),
+        routine(addr, data) {
+            if (data[4] === 1) heat[data[3]] = heat[data[3]] ? 0 : 1;
+            // IHKA_G11 RES_0xA126_R: 42 bytes (no trailing reserve bytes).
+            return [0x71, 0x01, 0xA1, 0x26, ...new Array(42).fill(0)];
+        },
+    });
     const app = boot(t, car, { wheelAuto: false, seatDriver: false, seatPassenger: false,
         rearWindowAuto: true, rearWindowMins: 6, frontWindowAuto: true, frontWindowMins: 3 });
     await app.drive(93);
     await app.tick(60000);
+    assert.deepEqual([heat[0x02], heat[0x1A]], [1, 1]);
+    assert(app.kinds('WINDOW IHKA').some(e => /IHKA_G11 \(0F21B0\) verified/.test(e.message)));
+    await app.tick(400000);
+    assert.deepEqual([heat[0x02], heat[0x1A]], [0, 0], 'both OFF after their app timers');
+});
+
+test('window heating is skipped on an unverified IHKA variant (IHKA_G09) without any press', async t => {
+    withTimers(t);
+    let routines = 0;
+    const car = Object.assign({}, G21, { '78:f150': pos(0xF150, 0x0F, 0x28, 0x38),
+        routine() { routines++; return null; } });
+    const app = boot(t, car, { wheelAuto: false, seatDriver: false, seatPassenger: false,
+        rearWindowAuto: true, rearWindowMins: 6 });
+    await app.drive(93);
+    await app.tick(60000);
     assert.equal(routines, 0);
-    assert(app.kinds('WINDOW SKIP').some(e => /IHKA IHKA_G11 \(0F21B0\) is not IHKA_G05/.test(e.message)));
-    assert.match(app.screen().join('\n'), /Rear window[\s\S]*IHKA IHKA_G11 not verified/);
+    assert(app.kinds('WINDOW SKIP').some(e => /IHKA IHKA_G09 \(0F2838\) is not IHKA_G05 \/ IHKA_G11/.test(e.message)));
+    assert.match(app.screen().join('\n'), /Rear window[\s\S]*IHKA IHKA_G09 not verified/);
 });

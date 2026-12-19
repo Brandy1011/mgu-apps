@@ -1,5 +1,9 @@
 # Heating Comfort changelog
 
+## 0.6.3
+
+- IHKA_G11 (G30/G11, index `0F21B0`): `ihka_g11.prg` has the same `D8DB` layout, window-heating values and climate-panel key table as IHKA_G05, and the same key-state positions in the `31 01 A126` reply (only the six trailing reserve bytes are missing). The Diagnostics tab now decodes the IHKA_G11 front seat levels (bytes 19/20) instead of showing *layout unknown*, and rear window / windscreen heating also runs on an IHKA_G11. IHKA_G09 and unknown variants stay skipped. Not yet tested on a G30.
+
 ## 0.6.2
 
 - Seat-module heating (experimental SMFA/SMBF switches) now also runs with a **BDC_G11** body controller (G30 and related models, issue #28), not only with BDC_G05. The heating command goes to the FAS_G11/BFS_G11 seat module as before; the BDC only has to show that it is not the seat-heating path, which now accepts NRC 0x22 (BDC_G05) or NRC 0x31 (DID not supported). All other conditions stay: matching module index `0F21F0`, 2-circuit heating coded, live D714 checks before every write. Not yet tested on a G30.

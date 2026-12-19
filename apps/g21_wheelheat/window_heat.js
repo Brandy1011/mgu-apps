@@ -17,16 +17,19 @@
  * an unreadable state never leads to a press. The app keeps its own timer and
  * switches the heater off with a second press, again only after reading ON.
  *
- * The byte positions and key codes come from IHKA_G05.prg only. Before the first
- * press of a drive the app reads the IHKA identification (22 F150) and works
- * only with IHKA_G05 (index 0F2830); IHKA_G09/G11 and unknown variants are
- * skipped, because their D8DB layout and key table are not verified.
+ * Byte positions and key codes: IHKA_G05.prg and IHKA_G11.prg have identical
+ * RES_0xD8DB_D, TAB_KLIMA_SCHEIBENHEIZUNG and TAB_TASTEN_KLIMA, and the same
+ * positions for STAT_TASTE_HHS_EIN (1) / STAT_TASTE_HFS_EIN (24) in
+ * RES_0xA126_R (IHKA_G11 only lacks the six trailing reserve bytes). Before the
+ * first press of a drive the app reads the IHKA identification (22 F150) and
+ * works only with these two variants; IHKA_G09 and unknown variants are
+ * skipped, because their layout is not verified.
  */
 const { sgbdName } = require('./ecu_profile');
 
 const IHKA = 0x78;
 const DID_ID = 0xF150;
-const IHKA_G05_INDEX = '0F2830';
+const VERIFIED_IHKA = { '0F2830': 'IHKA_G05', '0F21B0': 'IHKA_G11' };
 const DID_STATUS = 0xD8DB;
 const ROUTINE = 0xA126;
 const WINDOWS = {
@@ -99,15 +102,15 @@ class WindowHeat {
             this.channels[id] = { id, state: 'idle', note: 'no command', nextAt: 0,
                 fails: 0, transient: 0, presses: 0, deadline: 0, actual: null };
     }
-    /** Once per drive, before the first press: only IHKA_G05 is verified. */
+    /** Once per drive, before the first press: only verified IHKA variants. */
     async ensureIdentity(now) {
         const idt = this.identity;
         if (idt.state !== 'unknown') return idt.state === 'ok';
         if (now < idt.nextAt) return false;
         const r = await this.io.readIdentity();
-        if (r.ok && r.index === IHKA_G05_INDEX) {
+        if (r.ok && VERIFIED_IHKA[r.index]) {
             idt.state = 'ok';
-            this.io.record('WINDOW IHKA', 'IHKA_G05 (' + r.index + ') verified for window heating | ' + r.raw);
+            this.io.record('WINDOW IHKA', VERIFIED_IHKA[r.index] + ' (' + r.index + ') verified for window heating | ' + r.raw);
             return true;
         }
         const block = (note, message) => {
@@ -117,8 +120,8 @@ class WindowHeat {
         };
         if (r.ok) {
             const name = sgbdName(IHKA, r.index) || 'unknown variant';
-            return block('IHKA ' + name + ' not verified', 'IHKA ' + name + ' (' + r.index + ') is not IHKA_G05 (' +
-                IHKA_G05_INDEX + '); its status bytes and button codes are not verified, nothing sent | ' + r.raw);
+            return block('IHKA ' + name + ' not verified', 'IHKA ' + name + ' (' + r.index + ') is not ' +
+                Object.values(VERIFIED_IHKA).join(' / ') + '; its status bytes and button codes are not verified, nothing sent | ' + r.raw);
         }
         if (TRANSIENT_RE.test(r.error || '') && ++idt.transient < MAX_TRANSIENT) {
             idt.nextAt = now + TRANSIENT_RETRY_MS;
@@ -326,5 +329,5 @@ class WindowHeat {
     }
 }
 
-module.exports = { IHKA, DID_ID, DID_STATUS, IHKA_G05_INDEX, ROUTINE, WINDOWS, COLD_DWELL_MS, decodeStatus,
+module.exports = { IHKA, DID_ID, DID_STATUS, VERIFIED_IHKA, ROUTINE, WINDOWS, COLD_DWELL_MS, decodeStatus,
     label, isOn, indexOf, pressRequest, acceptRoutine, acceptRead, acceptStatus, WindowHeat };
