@@ -11,9 +11,16 @@
 // playback is allowed, and drops every layer the moment it is not, so the
 // stock cluster and HUD content come straight back.
 const OUTPUTS = {
-    cluster: {target:'map', label:'Cluster', fps:15, z:10},
-    hud: {target:'hud', label:'HUD', fps:10, z:10},
+    cluster: {target:'map', label:'Cluster', fps:15, z:900},
+    hud: {target:'hud', label:'HUD', fps:10, z:900},
 };
+// Handover with the other apps on the same target (a map app such as Waze on Cluster, Cluster Lyrics):
+// cluster-render stacks every client's layers by class and z. Cluster Lyrics draws an exclusive 'overlay',
+// which hid a 'content' video below it. The video is an exclusive overlay near the top of its class
+// instead: while it is drawn, the layers below are 'suspended' (kept, not drawn); it hides nothing before
+// its first frame has gone. Dropping it (Stop, moving, leaving the Player) un-suspends them, so the map
+// app or the lyrics come straight back, without either app doing anything. Only 'alert' (warnings) stays above.
+const LAYER = {klass:'overlay', exclusive:true, contend:true, stall_ms:6000};
 const MODES = {off:[], cluster:['cluster'], hud:['hud'], both:['cluster', 'hud']};
 const KEEPALIVE_MS = 2000;           // a still (paused) picture is sent again before the service's stall_ms (6 s)
 const CLOSE_AFTER_MS = 8000;         // the service connection goes this long after the last layer did
@@ -137,8 +144,8 @@ class ScreenMirror {
             return null;
         }
         const r = fit(size.w, size.h);
-        const ref = this.cr.video({target:out.target, klass:'content', z:out.z, x:r.x, y:r.y, w:r.w, h:r.h,
-            vw:w, vh:h, fps:out.fps, contend:true, stall_ms:6000});
+        const ref = this.cr.video(Object.assign({target:out.target, z:out.z, x:r.x, y:r.y, w:r.w, h:r.h,
+            vw:w, vh:h, fps:out.fps}, LAYER));
         if (!ref) { this.layers[name] = {ref:0, refused:true, state:'error', reason:'refused by the client'}; return null; }
         this.byRef[ref] = name;
         this.layers[name] = {ref, vw:w, vh:h, sentAt:0, due:0, state:'waiting', reason:'', rect:r};
@@ -221,4 +228,4 @@ class ScreenMirror {
         if (this.cr) { try { this.cr.close(); } catch (_) {} this.cr = null; }
     }
 }
-module.exports = { ScreenMirror, OUTPUTS, MODES, fit, parseTargets, toAtlas };
+module.exports = { ScreenMirror, OUTPUTS, MODES, LAYER, fit, parseTargets, toAtlas };

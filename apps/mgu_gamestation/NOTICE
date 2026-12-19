@@ -38,11 +38,19 @@ see tools/vendor_retro_cores.py for the exact modifications):
    License: MIT (MDCORE_LICENSE.txt). Corresponding C source is included under
    tools/gamestation_mdcore and built by tools/vendor_gamestation_genesis.py.
 
+8. Console photographs (console_art.js, scaled down and cut out), by Evan-Amos,
+   released into the public domain by the author or dedicated to it under
+   CC0 1.0 (per picture in the credits). Source: Wikimedia Commons; the
+   file page of each picture is listed in the credits of console_art.js. Console
+   names are trademarks of their owners and are used only to name the hardware.
+
 No commercial game ROMs or console firmware are bundled.
 The GameStation code, vendor bundles, and bundling scripts are available
 in the same source repository as the app for review and redistribution.
 
 The separately packaged mgu-gamestation-retro tool contains FCEUmm, gpSP, Stella 2014,
 ProSystem, Beetle PCE Fast, Beetle VB, Beetle WonderSwan, Beetle NGP, PCSX ReARMed,
-melonDS, ParaLLEl N64, Supafaust, Gambatte and BlastEm. See that tool
-and tools/retro_sources for licenses and corresponding source.
+melonDS, ParaLLEl N64, Supafaust, Gambatte, BlastEm and (0.7.0) Beetle SuperGrafx,
+Handy, Gearcoleco, vecx, Atari800 with the Altirra ROM replacements, PokeMini,
+Geolith and ClownMDEmu. See that tool and tools/retro_sources for licenses and
+corresponding source.

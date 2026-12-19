@@ -1,4 +1,4 @@
-# Cluster Lyrics 0.1.5 — BMW G21 / MGU iDrive 7
+# Cluster Lyrics 0.1.6 — BMW G21 / MGU iDrive 7
 
 Shows the synchronised lyrics of the song that is playing on **your own Spotify account**:
 

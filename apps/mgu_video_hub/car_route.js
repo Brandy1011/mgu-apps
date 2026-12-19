@@ -1,0 +1,213 @@
+'use strict';
+
+// Video Hub's sound on the car speakers, as GameStation 0.14.0 (and Moonride for its streamed PC sound)
+// do it: stock BMW firmware has no source for an OAP app, so Video Hub borrows CarLifeMedia (287), Baidu
+// CarLife's source, which is only used in China. While a video plays it is marked available on the routing
+// side (RoutingControlObserver.hookSourceAvailablityStatusChange: without it a connect stays CS_CONNECTING),
+// connected to the front speakers, and PCM goes into plug:smartx:CarLifeMedia_CF_48_STEREO through the
+// Store tool mgu-gamestation-audio (it holds the SmartX group the app lacks). Afterwards Video Hub
+// disconnects its own connection and marks the source unavailable again. Like any entertainment source it
+// takes the speakers over from radio or CarPlay music while it plays. Copied from apps/mgu_gamestation.
+const COMMAND = 'org.genivi.am.commandinterface.CommandControl';
+const ROUTING = 'org.genivi.am.routinginterface.RoutingControlObserver';
+const SINK = 'MediaSink_Front';
+const CARLIFE_DEVICE = 'plug:smartx:CarLifeMedia_CF_48_STEREO';
+const CANDIDATES = [
+    {source: 'CarLifeMedia', device: CARLIFE_DEVICE, shared: true},
+];
+const TIMEOUT = 1800;
+const RELEASE_TRIES = 12, RELEASE_WAIT = 250;
+const ok = r => r && (r.amError === 'E_OK' || r.amError === 0);
+const id = n => Number.isInteger(n) && n > 0 && n <= 65535;
+const linkId = c => c.mainConnectionID === undefined ? c.connectionID : c.mainConnectionID;
+const connected = c => c.connectionState === 'CS_CONNECTED' || c.connectionState === 2;
+const live = c => c.connectionState !== 'CS_DISCONNECTED' && c.connectionState !== 4;
+const available = row => {
+    const a = row.availability;
+    const value = a && typeof a === 'object' ? a.availability : a;
+    return value === 'A_AVAILABLE' || value === 1;
+};
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+async function list(signals, proxy, method, keys) {
+    const reply = await signals.call(proxy, method, {}, TIMEOUT);
+    const key = ok(reply) && keys.find(k => Array.isArray(reply[k]));
+    if (!key || reply[key].length > 256 || reply[key].some(row => !row || typeof row !== 'object'))
+        throw new Error('AudioManager: ' + method + ' unavailable');
+    return reply[key];
+}
+const sources = (s, p) => list(s, p, 'getListMainSources', ['listMainSources']);
+const sinks = (s, p) => list(s, p, 'getListMainSinks', ['listMainSinks']);
+const connections = (s, p) => list(s, p, 'getListMainConnections', ['listConnections', 'listMainConnections']);
+function unique(rows, name, key) {
+    const found = rows.filter(row => row.name === name);
+    if (found.length !== 1 || !id(found[0][key]) ||
+        rows.filter(row => row[key] === found[0][key]).length !== 1) throw new Error('AudioManager: ' + name + ' missing or ambiguous');
+    return found[0];
+}
+
+class AudioRoute {
+    constructor(signals, options) {
+        this.signals = signals;
+        this.wait = options && options.wait || delay;
+        this.proxy = null;
+        this.owner = null;
+        this.uncertain = false;
+        this.info = {state: 'Idle'};
+        this.routing = null;
+        this.advertised = null;     // sourceID marked available by us
+        this.taken = false;         // the car switched our shared source away: no automatic take-back
+        this.shared = false;
+    }
+    /** Mark sourceID available / unavailable on AudioManager's routing side (as CarLife would). */
+    async advertise(sourceID, on) {
+        if (!this.routing) {
+            const p = await this.signals.proxy(ROUTING, '1');
+            if (typeof this.signals.onAvailable === 'function')
+                await new Promise(resolve => {
+                    const t = setTimeout(resolve, 1500);
+                    try { this.signals.onAvailable(p, a => { if (a) { clearTimeout(t); resolve(); } }); } catch (_) { clearTimeout(t); resolve(); }
+                });
+            this.routing = p;
+        }
+        await this.signals.call(this.routing, 'hookSourceAvailablityStatusChange',
+            {sourceID, availability: {availability: on ? 'A_AVAILABLE' : 'A_UNAVAILABLE', availabilityReason: 0}}, TIMEOUT);
+        this.advertised = on ? sourceID : null;
+    }
+    async unadvertise() {
+        if (this.advertised === null) return;
+        const sourceID = this.advertised;
+        try { await this.advertise(sourceID, false); } catch (_) { this.advertised = null; }
+    }
+    async links() {
+        const links = await connections(this.signals, this.proxy);
+        if (links.some(c => !id(c.sourceID) || !id(c.sinkID) || !id(linkId(c)) || c.connectionState === undefined))
+            throw new Error('AudioManager: unrecognized connection record');
+        return links;
+    }
+    matches(c) {
+        return !!this.owner && linkId(c) === this.owner.id && c.sourceID === this.owner.source && c.sinkID === this.owner.sink;
+    }
+    foreign(links) {
+        // a shared source changes the speakers' source like any media source: only its own other links count
+        return links.some(c => live(c) && !this.matches(c) &&
+            (c.sourceID === this.info.sourceID || !this.shared && c.sinkID === this.info.sinkID));
+    }
+    async acquire(allowed, probe) {
+        if (this.uncertain) throw new Error('BMW connect unconfirmed; restart after checking the front route');
+        if (this.owner) throw new Error('Previous Video Hub route release unconfirmed');
+        this.info = {state: 'Discovering'};
+        if (!this.proxy) {
+            let timeout;
+            try {
+                this.proxy = await Promise.race([
+                    Promise.resolve().then(() => this.signals.proxy(COMMAND, '1')),
+                    new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error('AudioManager discovery timed out')), TIMEOUT); }),
+                ]);
+            } finally { clearTimeout(timeout); }
+        }
+        if (!allowed()) return null;
+        try { return await this.connectRoute(allowed, probe); }
+        finally { if (!this.owner) await this.unadvertise(); }
+    }
+    async connectRoute(allowed, probe) {
+        const rows = await sources(this.signals, this.proxy);
+        const pick = CANDIDATES.find(c => rows.filter(row => row.name === c.source).length === 1);
+        if (!pick) throw new Error('AudioManager: ' + CANDIDATES.map(c => c.source).join(' / ') + ' missing or ambiguous');
+        if (pick.shared && this.taken) throw new Error('Car audio switched to another source: stop and start the video to take it back');
+        const source = unique(rows, pick.source, 'sourceID');
+        this.shared = pick.shared;
+        Object.assign(this.info, {source: source.name, sourceID: source.sourceID, device: pick.device});
+        const sink = unique(await sinks(this.signals, this.proxy), SINK, 'sinkID');
+        Object.assign(this.info, {sink: sink.name, sinkID: sink.sinkID});
+        if (!available(sink)) throw new Error('BMW front speakers unavailable');
+        if (!available(source)) {
+            if (!pick.shared) throw new Error('Dedicated BMW audio route unavailable');
+            this.info.state = 'Marking ' + pick.source + ' available';
+            await this.advertise(source.sourceID, true);
+            if (!allowed()) return null;
+        }
+        if (pick.shared) {
+            // a connection of this source left by a crash or a power-off (no other app uses it outside China)
+            for (const c of (await this.links()).filter(c => c.sourceID === source.sourceID && live(c) && !this.matches(c)))
+                await this.signals.call(this.proxy, 'disconnect', {mainConnectionID: linkId(c)}, TIMEOUT);
+        }
+        // Reject every occupied or transitional state and never restore another app's route.
+        if (this.foreign(await this.links())) throw new Error('BMW audio source or front sink occupied');
+        if (!allowed()) return null;
+        // The endpoint is checked before anything is routed, so a failing check never takes the speakers from the
+        // radio: CarLifeMedia's port opens and negotiates without a connection too (measured on an MGU: about
+        // 50 ms). Up to 0.4.8 the check waited for the helper's exit, which BMW's logging library delays by 10 s
+        // when the helper runs as the service user: every check 'timed out'. It now ends at the status line.
+        this.info.state = 'Checking ALSA endpoint';
+        await probe(pick.device);
+        if (!allowed()) return null;
+        const before = await this.links();
+        if (this.foreign(before)) throw new Error('BMW audio source or front sink occupied');
+        if (!allowed()) return null;
+        this.info.state = 'Connecting';
+        let response;
+        try {
+            response = await this.signals.call(this.proxy, 'connect', {sourceID: source.sourceID, sinkID: sink.sinkID}, TIMEOUT);
+        } catch (_) {
+            this.uncertain = true;
+            throw new Error('BMW connect unconfirmed; unknown routes are left untouched');
+        }
+        if (!ok(response) || !id(response.mainConnectionID) || before.some(c => linkId(c) === response.mainConnectionID))
+            throw new Error('AudioManager did not confirm a new Video Hub connection');
+        this.owner = {id: response.mainConnectionID, source: source.sourceID, sink: sink.sinkID};
+        this.info.connectionID = this.owner.id;
+        for (let i = 0; i < 8 && allowed(); i++) {
+            if (await this.check(true)) return allowed() ? pick.device : null;
+            if (i < 7) await this.wait(180);
+        }
+        if (allowed()) throw new Error('BMW Video Hub audio connection timed out');
+        return null;
+    }
+    async check(starting) {
+        const links = await this.links();
+        if (this.foreign(links)) throw new Error('Another BMW audio route is active');
+        const own = links.find(c => this.matches(c));
+        this.info.state = own && connected(own) ? 'Connected' : 'Connecting / unavailable';
+        // the driver picked radio or CarPlay: our shared source was switched away; it stays theirs
+        if (!starting && this.shared && (!own || !live(own))) {
+            this.taken = true;
+            throw new Error('Car audio switched to another source: stop and start the video to take it back');
+        }
+        return !!own && connected(own);
+    }
+    async release() {
+        if (!this.owner) return this.unadvertise();
+        this.info.state = 'Releasing';
+        const {id} = this.owner;
+        if ((await this.links()).some(c => this.matches(c) && live(c))) {
+            const reply = await this.signals.call(this.proxy, 'disconnect', {mainConnectionID: id}, TIMEOUT);
+            if (!ok(reply)) throw new Error('Video Hub route disconnect refused');
+            // AudioManager can take a while under load (CS_DISCONNECTING): up to 0.4.8 Video Hub gave up after 360 ms
+            for (let i = 0; i < RELEASE_TRIES; i++) {
+                if (!(await this.links()).some(c => this.matches(c) && live(c))) break;
+                if (i === RELEASE_TRIES - 1) throw new Error('Video Hub route release unconfirmed');
+                await this.wait(RELEASE_WAIT);
+            }
+        }
+        this.owner = null;
+        this.info.connectionID = null;
+        this.info.state = 'Released';
+        await this.unadvertise();
+    }
+}
+
+async function readFrontSource(signals) {
+    const proxy = await signals.proxy(COMMAND, '1');
+    const all = await sources(signals, proxy);
+    const front = (await sinks(signals, proxy)).filter(row => row.name === SINK);
+    const links = await connections(signals, proxy);
+    if (front.length !== 1) return 'Front sink unavailable';
+    return links.filter(row => row.sinkID === front[0].sinkID && connected(row))
+        .map(row => {
+            const source = all.find(s => s.sourceID === row.sourceID);
+            return source ? source.name : String(row.sourceID);
+        }).join(', ') || 'No active front route';
+}
+
+module.exports = {AudioRoute, readFrontSource, CARLIFE_DEVICE, CANDIDATES};

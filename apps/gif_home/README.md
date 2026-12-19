@@ -1,4 +1,4 @@
-# GIF Home 0.4.0
+# GIF Home 0.4.1
 
 GIF Home plays animated GIFs in the large BMW iDrive 7 home widget. Five
 animations are bundled. The local phone page manages uploads, groups and

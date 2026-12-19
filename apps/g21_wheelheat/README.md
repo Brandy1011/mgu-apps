@@ -2,7 +2,7 @@
 
 **Status: Stable** · **Platform: BMW MGU / iDrive 7**
 
-Automatically control the seat and steering-wheel heating on a compatible BMW. The app also provides manual controls and a diagnostics view.
+Automatically control the seat, steering-wheel, rear-window and windscreen heating on a compatible BMW. The app also provides manual controls and a diagnostics view.
 
 ## Features
 
@@ -11,6 +11,7 @@ Automatically control the seat and steering-wheel heating on a compatible BMW. T
 | Automatic heating | Starts a heating cycle when the saved settings and vehicle conditions allow it. |
 | Temperature settings | Choose when automatic heating should activate. |
 | Heating duration | Configure the heating period and repeat-cycle delay. |
+| Window heating | Rear window (default 6 min) and windscreen, if fitted (default 3 min), switched by the climate panel's own buttons (0.6.0). |
 | Manual stop | Stop the app's active heating cycle. |
 | Diagnostics | View heating commands, ECU responses and session logs in a scrollable console. |
 
@@ -77,8 +78,10 @@ to exactly one ignition.
 For the driver, enable **Driver seat heating** and **Experimental SMFA driver heating**.
 For the passenger, enable **Passenger seat heating** and **Experimental SMBF passenger heating**.
 Both experimental switches default to off. Select the desired **Seat heating level** (1–3) and
-duration. Each seat requires a verified BDC_G05 profile with NRC 0x22 for its BDC seat path and
-the matching module (`FAS_G11` for the driver or `BFS_G11` for the passenger) with 2-circuit heating coded.
+duration. Each seat requires a verified BDC_G05 or BDC_G11 profile (BDC_G11 since 0.6.2, G30, issue #28;
+not yet tested on that car) whose BDC seat path answers NRC 0x22 or 0x31, and the matching module
+(`FAS_G11` for the driver or `BFS_G11` for the passenger) with 2-circuit heating coded. If a condition is
+missing, the Comfort tab and the `SKIP` log line name it, for example `SMFA: BDC variant … not verified`.
 
 The first request requires a fresh, valid OFF reading. The app renews the same acknowledged level
 about once per minute when the remaining duration needs it. Every renewal and OFF checks the module's
@@ -96,10 +99,41 @@ setting is disabled. OFF requires fresh vehicle speed and an active ignition. If
 send OFF, shutdown depends on the module. Grot observed an approximately 120-second timeout at
 the driver's SMFA.
 
+## Rear window and windscreen heating (0.6.0)
+
+Settings: **Rear window heating** / **Rear window duration** (default 6 min) and
+**Windscreen heating (if fitted)** / **Windscreen duration** (default 3 min). Both are off
+until switched on and need **Automatic heating on cold startup**. They start in the same
+cold start as the seats and wheel (temperature limit, parking time, start window).
+
+How it works (IHKA_G05.prg / IHKA_G11.prg, address `0x78`):
+
+- Status: `22 D8DB` byte 5 (`STAT_KLIMA_VORN_PRG_HHS_EIN`) and byte 6 (`..._HFS_EIN`):
+  0 off, 1 on, 2 pulsed, 255 invalid.
+- Switching: routine `31 01 A126` (`TASTEN_KLIMA_BT`) with key `0x02` (HHS) or `0x1A` (HFS):
+  first *pressed* (1), then always *released* (0). This is a virtual press of the climate
+  panel button, so it **toggles** the heater through the normal vehicle logic and the
+  physical buttons keep working.
+- Because a press toggles, the app presses only after a fresh status read: ON only if the
+  window reads OFF, OFF only if it still reads ON. An unreadable status never leads to a press.
+  A window that is already ON is left alone. If you switch it off with the button, the app
+  notices it (status read every 30 s) and does not press again.
+- The timer runs in the app. When it ends, or on **STOP**, the app reads the status and presses
+  once more to switch off. The vehicle may also switch the heaters off by itself earlier.
+- If the press reply reports the windscreen button as *not installed*, the windscreen is
+  skipped for that drive.
+- Only IHKA_G05 (index `0F2830`) and IHKA_G11 (`0F21B0`, G30/G11; identical tables, 0.6.3) are used:
+  the app reads `22 F150` once per drive before the first press. Other variants (IHKA_G09, unknown)
+  are skipped, because their status bytes and button codes are not verified.
+
+Log entries start with `WINDOW` (`WINDOW PRESS`, `WINDOW ON`, `WINDOW OFF`, `WINDOW SKIP`, ...)
+and carry the raw IHKA replies. Not yet tested on the car: whether the IHKA accepts the
+routine in the default diagnostic session while driving.
+
 ## Install and enable
 
 1. Add `NamelsMissing/mgu-apps` to **MGU Store** and select the **main** branch.
-2. Install **G21 Heating Comfort** (`g21_wheelheat`).
+2. Install **Heating Comfort** (`g21_wheelheat`).
 3. Open the app and enable **Automatic heating on cold startup** in Settings.
 4. Adjust the temperature, duration and repeat-cycle settings.
 

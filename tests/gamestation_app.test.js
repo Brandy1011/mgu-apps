@@ -79,7 +79,8 @@ function testLibrary() {
         fs.writeFileSync(path.join(dir, 'roms', 'nes', ' old.nes'), nesRom());
         assert.deepStrictEqual(lib.list('nes').map(g => g.name), ['alpha game.nes', ' old.nes', 'Zeta.nes'].sort((a, b) =>
             title(a).toLowerCase().localeCompare(title(b).toLowerCase())));
-        assert.deepStrictEqual(lib.counts(), {nes: 3, snes: 0, gb: 0, chip8: 0, sms: 0, gg: 0, genesis: 0, gba: 0, a26: 0, a78: 0, pce: 0, vb: 0, ws: 0, ngp: 0, ps1: 0, nds: 0, n64: 0});
+        assert.deepStrictEqual(lib.counts(), {nes: 3, snes: 0, gb: 0, chip8: 0, sms: 0, gg: 0, genesis: 0, gba: 0, a26: 0, a78: 0, pce: 0, vb: 0, ws: 0, ngp: 0, ps1: 0, nds: 0, n64: 0,
+            sgx: 0, pcecd: 0, lynx: 0, coleco: 0, vectrex: 0, a5200: 0, a800: 0, pokemini: 0, neogeo: 0, neocd: 0, megacd: 0});
         // saves: written only when changed, atomically
         assert.strictEqual(lib.loadSave('nes', 'Zeta.nes'), null);
         assert.strictEqual(lib.store('nes', 'Zeta.nes', Buffer.from([1, 2, 3])), true);
@@ -240,12 +241,12 @@ function call(server, method, url, remote, body) {
     if (method === 'POST') { if (body) req.emit('data', body); req.emit('end'); }
     return res;
 }
-function uploadDisc(server, name, body, replace) {
+function uploadDisc(server, name, body, replace, platform) {
     return new Promise(resolve => {
         const req = new PassThrough();
         req.socket = {remoteAddress: '172.16.222.20'};
         req.method = 'POST';
-        req.url = '/rom?t=' + server.token + '&platform=ps1&name=' + encodeURIComponent(name) +
+        req.url = '/rom?t=' + server.token + '&platform=' + (platform || 'ps1') + '&name=' + encodeURIComponent(name) +
             (replace ? '&replace=1' : '');
         req.headers = {};
         const res = response();
@@ -301,6 +302,28 @@ async function testServer() {
         assert.ok(fs.readFileSync(disc).equals(iso), 'a rejected replacement leaves the disc intact');
         assert.deepStrictEqual(fs.readdirSync(path.dirname(disc)), ['Disc.iso'], 'temporary upload files are removed');
         assert.ok(server.url(2).indexOf('http://172.16.222.1:') === 0);
+        // .iso / .chd fit several consoles: the phone names one, and the image must suit it.
+        assert.strictEqual(call(server, 'POST', '/rom?t=' + t + '&name=Game.chd', null, Buffer.alloc(64)).status, 400, 'no console named');
+        assert.ok(/Pick the console/.test(call(server, 'POST', '/rom?t=' + t + '&name=Game.chd', null, Buffer.alloc(64)).body));
+        assert.strictEqual(call(server, 'POST', '/rom?t=' + t + '&platform=megacd&name=Game.nes', null, nesRom()).status, 400);
+        assert.strictEqual(await uploadDisc(server, 'Disc.iso', iso, false, 'megacd'), 400, 'a PlayStation ISO is no Mega-CD disc');
+        const mcd = Buffer.alloc(32 * 2048);
+        mcd.write('SEGADISCSYSTEM  ', 0);
+        assert.strictEqual(await uploadDisc(server, 'Disc.iso', mcd, false, 'megacd'), 201);
+        assert.deepStrictEqual(JSON.parse(call(server, 'GET', '/roms?t=' + t).body).games.megacd.map(g => g.name), ['Disc.iso']);
+        // BIOS files: the name picks the console; size or zip checked; the catalog shows what is there.
+        let bios = JSON.parse(call(server, 'GET', '/roms?t=' + t).body).bios;
+        assert.deepStrictEqual(Object.keys(bios).sort(), ['coleco', 'lynx', 'nds', 'neocd', 'neogeo', 'pcecd', 'pokemini']);
+        assert.deepStrictEqual([bios.pcecd.ready, bios.lynx.ready, bios.neogeo.missing], [false, true, ['aes.zip or neogeo.zip']]);
+        assert.strictEqual(call(server, 'POST', '/bios?t=' + t + '&name=SYSCARD3.PCE', null, Buffer.alloc(1000)).status, 400, 'wrong size');
+        assert.strictEqual(call(server, 'POST', '/bios?t=' + t + '&name=other.bin', null, Buffer.alloc(16)).status, 400, 'unknown name');
+        assert.strictEqual(call(server, 'POST', '/bios?t=' + t + '&name=neogeo.zip', null, Buffer.alloc(64)).status, 400, 'not a zip');
+        assert.strictEqual(call(server, 'POST', '/bios?t=' + t + '&name=SYSCARD3.PCE', null, Buffer.alloc(262144)).status, 201);
+        const zip = Buffer.alloc(64); zip.write('PK\x03\x04', 0, 'binary');
+        assert.strictEqual(call(server, 'POST', '/bios?t=' + t + '&name=aes.zip', null, zip).status, 201);
+        assert.ok(fs.existsSync(path.join(dir, 'bios', 'pcecd', 'syscard3.pce')), 'stored under its lower-case name');
+        bios = JSON.parse(call(server, 'GET', '/roms?t=' + t).body).bios;
+        assert.deepStrictEqual([bios.pcecd.ready, bios.neogeo.ready], [true, true]);
 
         // pads: a pause command, state pushed to the phone, slot takeover after silence
         const written = [];
@@ -367,7 +390,7 @@ function render(name, model, theme) {
 function testUi() {
     const calls = [];
     const a = {};
-    ['open', 'platform', 'turn', 'play', 'resumeLast', 'toggleDelete', 'remove', 'togglePause', 'quit', 'nextMode', 'home', 'homeTurn'].forEach(n => {
+    ['open', 'platform', 'turn', 'play', 'resumeLast', 'toggleDelete', 'remove', 'togglePause', 'quit', 'nextMode', 'home', 'homeTurn', 'fullscreen'].forEach(n => {
         a[n] = arg => calls.push([n, arg]);
     });
     uiActions = a;
@@ -393,7 +416,31 @@ function testUi() {
     assert.deepStrictEqual(calls.splice(0).map(c => c[0]), ['platform', 'homeTurn', 'open']);
     cv.targets.forEach(t => assert.ok(t.x >= 0 && t.y >= 0 && t.x + t.w <= W && t.y + t.h <= H, t.key + ' on the page'));
     cv = render('games_home_new', base({home: true, homePage: 1, consoles, resume: null}));
-    assert.deepStrictEqual(keys(cv), ['EMPTY_PADS', ...consoles.slice(10).map(c => 'PLATFORM_' + c.index), 'HOME_PREV']);
+    assert.deepStrictEqual(keys(cv), ['EMPTY_PADS', ...consoles.slice(10, 20).map(c => 'PLATFORM_' + c.index), 'HOME_PREV', 'HOME_NEXT']);
+    cv = render('games_home_last', base({home: true, homePage: 2, consoles, resume: null}));
+    assert.deepStrictEqual(keys(cv), ['EMPTY_PADS', ...consoles.slice(20).map(c => 'PLATFORM_' + c.index), 'HOME_PREV']);
+    // Arrange: an Arrange button, then a mode with Earlier / Later / Reset / Done; console pictures drawn with op 18.
+    ['arrange', 'arrangeMove', 'arrangeReset'].forEach(n => { a[n] = arg => calls.push([n, arg]); });
+    const art = {id: 160, w: 233, h: 120};
+    const withArt = consoles.map((c, i) => Object.assign({}, c, i === 0 ? {art} : {}));
+    cv = render('games_home_art', base({home: true, homePage: 0, consoles: withArt, resume: null}));
+    assert.deepStrictEqual(keys(cv).slice(-2), ['HOME_NEXT', 'ARRANGE']);
+    let op = -1;
+    for (let i = 0; i + 6 < cv.n; i++) if (cv.u[i] === 18 && cv.u[i + 6] === 160) { op = i; break; }
+    assert.ok(op >= 0, 'console picture on its card');
+    assert.ok(Math.abs(cv.f[op + 3] / cv.f[op + 4] - 233 / 120) < 0.01, 'console picture keeps its aspect');
+    press(cv, 'ARRANGE');
+    assert.deepStrictEqual(calls.splice(0), [['arrange', undefined]]);
+    cv = render('games_home_arrange', base({home: true, homePage: 0, consoles: withArt, resume: null, arranging: true,
+        arrangeSel: withArt[2].id, customOrder: true}));
+    assert.deepStrictEqual(keys(cv).filter(k => !/^PLATFORM_/.test(k)),
+        ['EMPTY_PADS', 'ARRANGE_EARLIER', 'ARRANGE_LATER', 'HOME_NEXT', 'ARRANGE_RESET', 'ARRANGE_DONE']);
+    press(cv, 'ARRANGE_EARLIER'); press(cv, 'ARRANGE_LATER'); press(cv, 'ARRANGE_RESET'); press(cv, 'ARRANGE_DONE');
+    assert.deepStrictEqual(calls.splice(0), [['arrangeMove', -1], ['arrangeMove', 1], ['arrangeReset', undefined], ['arrange', undefined]]);
+    cv = render('games_home_arrange_none', base({home: true, homePage: 0, consoles: withArt, resume: null, arranging: true,
+        arrangeSel: null, customOrder: false}));
+    assert.deepStrictEqual(keys(cv).filter(k => /^ARRANGE/.test(k)), ['ARRANGE_DONE'], 'nothing to move yet');
+    ['arrange', 'arrangeMove', 'arrangeReset'].forEach(n => { delete a[n]; });
     // One console: back to the consoles, the games, then the footer (the knob walks them in this order).
     cv = render('games', base({list: list(9, 0), last: {kind: 'nes', name: 'g3.nes', title: 'Game 4'}}));
     assert.deepStrictEqual(keys(cv), ['HOME', 'GAME_0', 'GAME_1', 'GAME_2', 'GAME_3', 'GAME_4', 'GAME_5', 'NEXT', 'CONTINUE', 'DELETE_MODE']);
@@ -414,7 +461,7 @@ function testUi() {
         players: [{label: 'iDrive controller', ok: true, state: 'Ready'}, {label: 'Phone (player 2)', ok: false, wait: true, state: 'Scan the code'}],
         help: 'iDrive: push = D-pad · press = A · hold = SELECT · double press = START · turn right = B · turn left = X.'}, extra);
     cv = render('playing', base({page: PAGE.PLAY, game: game(), running: {kind: 'nes', name: 'g0.nes'}}));
-    assert.deepStrictEqual(keys(cv), ['PAUSE', 'TO_GAMES', 'TO_PADS', 'QUIT']);
+    assert.deepStrictEqual(keys(cv), ['PAUSE', 'FULLSCREEN', 'TO_GAMES', 'TO_PADS', 'QUIT']);
     assert.ok(Array.prototype.indexOf.call(cv.images || [], 71) >= 0 || cv.u, 'the game picture is drawn');
     render('playing_overload', base({page: PAGE.PLAY, game: game({paused: true, reason: 'overload', detail: '61 ms per frame', width: 512, height: 208, fps: 12})}), THEMES.amber);
     cv = render('playing_moving', base({page: PAGE.PLAY, allowed: false, lock: 'nosignal', lockHint: 'Waiting for a valid vehicle-speed signal.', game: game()}));
@@ -451,6 +498,25 @@ function testUi() {
     assert.strictEqual(immersed.extraUsed, true);
     assert.deepStrictEqual(immersed.chrome.tabs.tabs, []);
     assert.deepStrictEqual(keys(immersed), ['GAME_MENU']);
+    // Absolute fullscreen: the kit shows the frame on the whole screen (place.bare): no tab bar, no
+    // menu button, the picture reaches the bottom, a tap anywhere opens the game menu.
+    const bare = new Recorder(W, H);
+    bare.own = true; bare.extra = 80; bare.place = {bare: true, scale: 1.2};
+    let rect = null;
+    a.pictureRect = r => { rect = r; };
+    makeUi(G, kitCanvas).draw(bare, THEMES.ice, base({page: PAGE.PLAY, game: game({displayMode: 'absolute', scale: 'stretch'})}), a);
+    assert.deepStrictEqual(rect, {x: 0, y: 0, w: W, h: H + 80}, 'the picture covers the whole screen');
+    assert.deepStrictEqual(bare.targets.map(t => [t.key, t.x, t.y, t.w, t.h]), [['GAME_MENU', 0, 0, W, H + 80]]);
+    assert.ok(!bare.tabInfo && !(bare.tabRects || []).length, 'no tab bar');
+    const bareDs = new Recorder(W, H);
+    bareDs.own = true; bareDs.extra = 80; bareDs.place = {bare: true, scale: 1.2};
+    makeUi(G, kitCanvas).draw(bareDs, THEMES.ice, base({page: PAGE.PLAY, game: game({displayMode: 'absolute', touch: true})}), a);
+    assert.deepStrictEqual(keys(bareDs), [], 'DS: the picture stays the stylus');
+    const menu = new Recorder(W, H);
+    menu.own = true; menu.extra = 80; menu.place = {bare: true, scale: 1.2};
+    makeUi(G, kitCanvas).draw(menu, THEMES.ice, base({page: PAGE.PLAY, game: game({displayMode: 'absolute', gameMenu: true})}), a);
+    assert.ok(keys(menu).includes('EXIT_FULLSCREEN') && keys(menu).includes('CLOSE_MENU'));
+    delete a.pictureRect;
     const icon = fs.readFileSync(path.join(APP, 'icon.png'));
     assert.strictEqual(icon.readUInt32BE(16), 140);
     assert.strictEqual(icon.readUInt32BE(20), 140);
@@ -479,7 +545,7 @@ async function testApp() {
     lib.add('nes', 'Battery.nes', nesRom(true));
     lib.add('nes', 'Plain.nes', nesRom(false));
 
-    const clicks = {}, hooks = {}, settings = {controllerMode: 'phones', theme: 'ice', coverDownload: 'off'}, grabs = [];
+    const clicks = {}, hooks = {}, settings = {controllerMode: 'phones', theme: 'ice', coverDownload: 'off'}, grabs = [], bares = [];
     let frame = null, tick = null, speed = null, visible = true, focus = true, settingChange = () => {};
     const ctx = {
         log: quiet, dataDir: dir, spec: {version: '0.5.0'},
@@ -495,6 +561,7 @@ async function testApp() {
             isVisible: () => visible, hasFocus: () => focus, image: (n, cv) => { frame = cv; return Promise.resolve(); }},
         onTab: fn => { hooks.tab = fn; },
         onTap: fn => { hooks.tap = fn; },
+        bare: on => { if (bares[bares.length - 1] !== on) bares.push(on); },
         onTouch: fn => { hooks.touch = fn; },
         canvas: (w, h) => { const r = new Recorder(w, h, {textScale: 1}); r.reset(); return r; },
         loop: (name, fps, fn) => { tick = fn; },
@@ -520,6 +587,19 @@ async function testApp() {
         assert.deepStrictEqual(manifest.screens[0].buttons.map(b => b[0]).filter(id => id !== 'BTN_SETTINGS').sort(), Object.keys(clicks).sort(),
             'every bar button in app.json has a handler');
         assert.ok(keys().indexOf('PLATFORM_0') >= 0 && keys().indexOf('GAME_0') < 0, 'opens on the console overview');
+        // Arrange: pick a console, move it earlier; the order is saved and shown, Reset removes it.
+        const cards = () => keys().filter(k => /^PLATFORM_/.test(k));
+        const first = cards().slice(0, 3), orderFile = path.join(dir, 'console-order.json');
+        press('ARRANGE'); press(first[2]); press('ARRANGE_EARLIER');
+        assert.deepStrictEqual(cards().slice(0, 3), [first[0], first[2], first[1]], 'console moved one place earlier');
+        const saved = JSON.parse(fs.readFileSync(orderFile, 'utf8'));
+        assert.strictEqual(saved[1], PLATFORMS[+first[2].slice(9)].id, 'order saved');
+        assert.ok(keys().indexOf('ARRANGE_RESET') >= 0);
+        press('ARRANGE_RESET');
+        assert.ok(!fs.existsSync(orderFile), 'reset removes the saved order');
+        assert.deepStrictEqual(cards().slice(0, 3), first, 'default order back');
+        press('ARRANGE_DONE');
+        assert.ok(keys().indexOf('ARRANGE') >= 0 && keys().indexOf('ARRANGE_DONE') < 0, 'arranging left');
         press('PLATFORM_0');
         assert.ok(keys().indexOf('GAME_0') >= 0 && keys().indexOf('HOME') >= 0, 'NES games');
         // no speed signal: nothing starts
@@ -527,7 +607,7 @@ async function testApp() {
         assert.ok(keys().indexOf('GAME_0') >= 0, 'still on Games without a speed signal');
         parked();
         press('GAME_0');                                    // Battery.nes
-        assert.deepStrictEqual(keys(), ['PAUSE', 'TO_GAMES', 'TO_PADS', 'QUIT'], 'Playing page');
+        assert.deepStrictEqual(keys(), ['PAUSE', 'FULLSCREEN', 'TO_GAMES', 'TO_PADS', 'QUIT'], 'Playing page');
         for (let i = 0; i < 5; i++) { tick(); await new Promise(r => setTimeout(r, 20)); }
         // the game wrote 0x42 to battery RAM; pausing saves it
         press('PAUSE');
@@ -562,6 +642,13 @@ async function testApp() {
             tick();
             assert.strictEqual(grabs[grabs.length - 1], false, 'five-second signal expiry');
         } finally { Date.now = realNow; }
+        ctx.settings.set('passengerPlayWhileMoving', true);
+        speed({speedVehicleCentreOfGravity: 640});
+        assert.ok(keys().includes('PAUSE'), 'passenger play permits pause and resume while moving');
+        assert.strictEqual(grabs[grabs.length - 1], false, 'passenger play releases iDrive gameplay capture');
+        speed({speedVehicleCentreOfGravity: 65535});
+        assert.ok(!keys().includes('PAUSE'), 'passenger play still needs a valid speed signal');
+        ctx.settings.set('passengerPlayWhileMoving', false);
         parked();
         // tabs keep the game; the Games page offers to go back
         hooks.tab(PAGE.GAMES);
@@ -584,7 +671,7 @@ async function testApp() {
         press('QUIT');
         assert.ok(keys().indexOf('CONTINUE') >= 0, 'Continue offers the last game');
         clicks.BTN_ACTION();
-        assert.deepStrictEqual(keys(), ['PAUSE', 'TO_GAMES', 'TO_PADS', 'QUIT'], 'BTN_ACTION continues the last game');
+        assert.deepStrictEqual(keys(), ['PAUSE', 'FULLSCREEN', 'TO_GAMES', 'TO_PADS', 'QUIT'], 'BTN_ACTION continues the last game');
         clicks.BTN_ACTION();
         tick();
         clicks.BTN_PAIR();
@@ -595,7 +682,7 @@ async function testApp() {
         hooks.tab(PAGE.PLAY); press('QUIT');
         hooks.tab(PAGE.GAMES); press('PLATFORM_0'); press('GAME_0');
         tick(); await new Promise(r => setTimeout(r, 20)); tick();
-        assert.deepStrictEqual(keys(), ['PAUSE', 'TO_GAMES', 'TO_PADS', 'QUIT'], 'NES runs');
+        assert.deepStrictEqual(keys(), ['PAUSE', 'FULLSCREEN', 'TO_GAMES', 'TO_PADS', 'QUIT'], 'NES runs');
         ctx.settings.set('gameDisplayMode', 'fullscreen');
         assert.deepStrictEqual(keys(), ['GAME_MENU']);
         assert.strictEqual(grabs[grabs.length - 1], true, 'the running game still accepts iDrive');
@@ -609,7 +696,31 @@ async function testApp() {
         clicks.BTN_ACTION();
         assert.ok(keys().includes('EXIT_FULLSCREEN'), 'BMW action opens menu');
         press('EXIT_FULLSCREEN');
-        assert.deepStrictEqual(keys(), ['PAUSE', 'TO_GAMES', 'TO_PADS', 'QUIT']);
+        assert.deepStrictEqual(keys(), ['PAUSE', 'FULLSCREEN', 'TO_GAMES', 'TO_PADS', 'QUIT']);
+        assert.strictEqual(bares[bares.length - 1], false, 'header stays outside absolute fullscreen');
+        press('FULLSCREEN');
+        assert.deepStrictEqual(keys(), ['GAME_MENU'], 'the Playing page goes back to fullscreen without Settings');
+        hooks.tap(1000, 250);
+        press('EXIT_FULLSCREEN');
+        // Absolute: the kit shows the running game alone on the whole screen; the menu brings the header back
+        settings.gameDisplayMode = 'absolute';
+        press('FULLSCREEN');
+        tick();
+        assert.strictEqual(bares[bares.length - 1], true, 'absolute fullscreen hides the BMW header, bar and column');
+        hooks.tap(800, 10);
+        tick();
+        assert.strictEqual(bares[bares.length - 1], false, 'a tap anywhere opens the menu with the header');
+        assert.ok(keys().includes('EXIT_FULLSCREEN'));
+        press('CLOSE_MENU');
+        tick();
+        assert.strictEqual(bares[bares.length - 1], true);
+        speed({speedVehicleCentreOfGravity: 640});
+        tick();
+        assert.strictEqual(bares[bares.length - 1], false, 'moving: never bare');
+        parked();
+        if (!keys().includes('EXIT_FULLSCREEN')) hooks.tap(800, 300);
+        press('EXIT_FULLSCREEN');
+        assert.strictEqual(bares[bares.length - 1], false);
         ctx.settings.set('gameDisplayMode', 'immersive');
         speed({speedVehicleCentreOfGravity: 65535});
         assert.ok(!keys().includes('PAUSE') && keys().includes('QUIT'), 'safety overlay preserves exit while preventing resume');
@@ -659,6 +770,19 @@ async function testApp() {
             for (let i = 0; i < 100 && nativeFrames === held; i++) await new Promise(r => setTimeout(r, 15));
             assert.ok(nativeFrames > held, 'native emulator resumes after verified standstill');
             press('QUIT');
+            ctx.settings.set('passengerPlayWhileMoving', true);
+            speed({speedVehicleCentreOfGravity: 640});
+            press('GAME_0');
+            tick();
+            const beforeMovingPlay = nativeFrames;
+            for (let i = 0; i < 100 && nativeFrames === beforeMovingPlay; i++) await new Promise(r => setTimeout(r, 15));
+            assert.ok(nativeFrames > beforeMovingPlay, 'passenger play can start an emulator while moving');
+            ctx.settings.set('passengerPlayWhileMoving', false);
+            const beforeDisable = nativeFrames;
+            await new Promise(r => setTimeout(r, 80));
+            assert.strictEqual(nativeFrames, beforeDisable, 'disabling passenger play stops native frames immediately');
+            press('QUIT');
+            parked();
 
             // Direct video with a renderer that offers video frames: a DS game, its touch screen.
             const nds = path.join(APP, '../../native/gamestation-retro/nds.so');
@@ -716,13 +840,50 @@ async function testApp() {
                     hooks.tab(PAGE.GAMES);
                     press('PLATFORM_' + PLATFORMS.findIndex(p => p.id === 'nds'));
                 }
+                // Retro Cores 0.7.0 through the UI: no ColecoVision start without its BIOS; with it the core reads
+                // data/bios/coleco, and its cartridge saves stay with the app (no core save folder).
+                if (fs.existsSync(path.join(APP, '../../native/gamestation-retro/coleco.so'))) {
+                    const {consoleFixtures} = require('./gamestation_retro.test');
+                    const scratch = tmp('cv'), fx = consoleFixtures(scratch), cart = fx.list.find(e => e[0] === 'coleco')[2];
+                    fs.mkdirSync(path.join(dir, 'roms', 'coleco'), {recursive: true});
+                    fs.writeFileSync(path.join(dir, 'roms', 'coleco', 'GS_Test.col'), cart);
+                    hooks.tab(PAGE.GAMES);
+                    press('PLATFORM_' + PLATFORMS.findIndex(p => p.id === 'coleco'));
+                    const before = nativeOptions;
+                    press('GAME_0');
+                    assert.strictEqual(nativeOptions, before, 'no ColecoVision start without colecovision.rom');
+                    fs.mkdirSync(path.join(dir, 'bios', 'coleco'), {recursive: true});
+                    fs.copyFileSync(path.join(fx.bios, 'colecovision.rom'), path.join(dir, 'bios', 'coleco', 'colecovision.rom'));
+                    press('GAME_0');
+                    assert.strictEqual(nativeOptions.env.GS_SYSTEM_DIR, path.join(dir, 'bios', 'coleco'));
+                    assert.strictEqual(nativeOptions.env.GS_SAVE_DIR, undefined, 'cartridge saves go through the app');
+                    const begin = nativeFrames;
+                    for (let i = 0; i < 200 && nativeFrames < begin + 10; i++) { tick(); await new Promise(r => setTimeout(r, 15)); }
+                    assert.ok(nativeFrames >= begin + 10, 'ColecoVision core runs through the GameStation UI');
+                    press('QUIT');
+                    hooks.tab(PAGE.GAMES);
+                    press('PLATFORM_' + PLATFORMS.findIndex(p => p.id === 'nds'));
+                }
                 // Box art: the PNG goes to the renderer once (X_PNG), the tile draws it with op 18.
                 const {png} = require('./gamestation_covers.test');
-                fs.mkdirSync(path.join(dir, 'covers', 'nds'), {recursive: true});
+                const coversDir = path.join(dir, 'covers');
+                if (!fs.existsSync(coversDir)) fs.mkdirSync(coversDir);
+                fs.mkdirSync(path.join(coversDir, 'nds'));
                 fs.writeFileSync(path.join(dir, 'covers', 'nds', 'GS_Test.nds.png'), png(180, 160));
                 hooks.tab(PAGE.GAMES);
                 tick(); tick();
-                const pngs = writes.filter(b => b.readUInt32LE(0) === 0x4d520007);
+                const isPng = b => b.readUInt32LE(0) === 0x4d520007, isCover = b => isPng(b) && b.readUInt32LE(8) < 160;
+                const arts = Object.keys(require(path.join(APP, 'console_art')).art);
+                const artIds = arts.map(k => 160 + PLATFORMS.findIndex(p => p.id === k));
+                ctx.display.gpu.info.png = false;
+                tick(); tick();
+                const pictured = Array.from(frame.images).filter(id => id >= 160);
+                assert.ok(pictured.length >= Math.min(artIds.length, 8) && pictured.every(id => artIds.includes(id)),
+                    'console cards use recorder pixmaps even without renderer PNG capability');
+                assert.ok(!writes.some(b => isPng(b) && b.readUInt32LE(8) >= 160));
+                ctx.display.gpu.info.png = true;
+                tick();
+                const pngs = writes.filter(isCover);
                 assert.strictEqual(pngs.length, 1, 'cover sent once');
                 assert.strictEqual(pngs[0].readUInt32LE(8), 120);
                 assert.ok(pngs[0].slice(16, 24).equals(png(1, 1).slice(0, 8)), 'PNG payload');
@@ -732,7 +893,7 @@ async function testApp() {
                 assert.ok(Math.abs(frame.f[cover + 3] / frame.f[cover + 4] - 180 / 160) < 0.01, 'cover keeps its aspect');
                 ctx.display.gpu.info = {video: true, pixmaps: true, png: true};     // a renderer reconnect
                 tick();
-                assert.strictEqual(writes.filter(b => b.readUInt32LE(0) === 0x4d520007).length, 2, 'cover sent again after a reconnect');
+                assert.strictEqual(writes.filter(isCover).length, 2, 'cover sent again after a reconnect');
                 delete ctx.display.gpu; delete ctx.display.active;
             }
         }

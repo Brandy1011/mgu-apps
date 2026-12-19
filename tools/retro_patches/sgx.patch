@@ -1,0 +1,36 @@
+diff --git a/libretro.cpp b/libretro.cpp
+index 58d7a19..d4c52c2 100644
+--- a/libretro.cpp
++++ b/libretro.cpp
+@@ -725,7 +725,15 @@ bool MDFNI_LoadCD(const char *path, const char *ext)
+    }
+    else
+    {
+-      CDInterfaces.push_back(CDIF_Open(path, false, old_cdimagecache));
++      try
++      {
++         CDInterfaces.push_back(CDIF_Open(path, false, old_cdimagecache));
++      }
++      catch (std::exception &e)
++      {
++         log_cb(RETRO_LOG_ERROR, "Error opening CD: %s\n", e.what());
++         return false;
++      }
+       ret = true;
+    }
+ 
+diff --git a/mednafen/error.cpp b/mednafen/error.cpp
+index b9d6faa..9b471ec 100644
+--- a/mednafen/error.cpp
++++ b/mednafen/error.cpp
+@@ -38,7 +38,9 @@ MDFN_Error::MDFN_Error(int errno_code_new, const char *format, ...) throw()
+ 
+    va_list ap;
+    va_start(ap, format);
+-   vsnprintf(error_message, 4096, format, ap);
++   error_message = (char *)malloc(4096);
++   if (error_message)
++      vsnprintf(error_message, 4096, format, ap);
+    va_end(ap);
+ 
+    if (log_cb)

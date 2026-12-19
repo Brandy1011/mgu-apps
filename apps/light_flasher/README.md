@@ -1,4 +1,4 @@
-# Light Flasher 0.1.26
+# Light Flasher 0.1.27
 
 This update restores the 0.1.24 behavior after a reported FLM identity timeout on 0.1.25.
 

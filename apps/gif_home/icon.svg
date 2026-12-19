@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="140" height="140" viewBox="0 0 140 140">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0.6" y2="1"><stop offset="0" stop-color="#331a1a"/><stop offset="1" stop-color="#140808"/></linearGradient>
+    <radialGradient id="hl" cx="0.5" cy="0.38" r="0.6"><stop offset="0" stop-color="#ff6b5a" stop-opacity="0.22"/><stop offset="1" stop-color="#ff6b5a" stop-opacity="0"/></radialGradient>
+    <filter id="glow" filterUnits="userSpaceOnUse" x="0" y="0" width="140" height="140"><feGaussianBlur stdDeviation="3.2" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+    <linearGradient id="rgb" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#ff3d8b"/><stop offset="0.35" stop-color="#a54bff"/><stop offset="0.65" stop-color="#2fb6ff"/><stop offset="1" stop-color="#3cf0c0"/></linearGradient>
+    <linearGradient id="heat" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#ff5a1f"/><stop offset="1" stop-color="#ffc23a"/></linearGradient>
+  </defs>
+  <rect x="2" y="2" width="136" height="136" rx="30" fill="url(#bg)"/>
+  <rect x="2" y="2" width="136" height="136" rx="30" fill="url(#hl)"/>
+  <rect x="2.75" y="2.75" width="134.5" height="134.5" rx="29.25" fill="none" stroke="#ffffff" stroke-opacity="0.10" stroke-width="1.5"/>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+
+    <rect x="40" y="16" width="76" height="56" rx="10" stroke="#ffffff" stroke-width="4" stroke-opacity="0.3"/>
+    <rect x="32" y="24" width="76" height="56" rx="10" stroke="#ffffff" stroke-width="4" stroke-opacity="0.55" fill="#1d0e0e"/>
+    <rect x="24" y="32" width="76" height="56" rx="11" stroke="#ffffff" stroke-width="5.5" fill="#241010"/>
+    <path d="M73 52 A14 14 0 1 0 76 64" stroke="#ff6b5a" stroke-width="6" filter="url(#glow)"/>
+    <path d="M66 50 L74 51 L74 43" stroke="#ff6b5a" stroke-width="6" filter="url(#glow)"/>
+    <text x="70" y="124" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-weight="bold" font-size="27" letter-spacing="3" fill="#ffffff" stroke="none">GIF</text>
+  </g>
+</svg>

@@ -239,6 +239,16 @@ function makeUi(G, colors) {
         cv.card(v.x, v.y, v.w, v.h, 14, [[0, withAlpha(t.panelTop || '#16181c', 0.7)], [1, '#000000']]);
         cv.strokeRoundRect(v.x, v.y, v.w, v.h, 14, 1, withAlpha('#ffffff', 0.08));
         const cx = v.x + v.w / 2, cy = v.y + v.h / 2 - 30, c = p.error ? t.warn : t.dim;
+        if (p.soundOnly) {
+            // driving: no picture, the sound goes on (three bars, as a speaker's level)
+            const S = t.sel || t.accent;
+            cv.circle(cx, cy, 52, withAlpha(S, 0.12));
+            [-18, 0, 18].forEach((dx, i) => { const h = [22, 40, 28][i]; cv.roundRect(cx + dx - 5, cy - h / 2, 10, h, 5, p.paused ? t.dim : S); });
+            cv.text(p.paused ? 'SOUND PAUSED' : 'SOUND ONLY', cx, cy + 92, 24, t.text, {align:'center', font:'bold', spacing:1.5});
+            cv.text(p.showPicture ? 'Parked: press Play to show the picture again.' : 'The picture is off while driving.',
+                cx, cy + 126, 19, t.dim, {align:'center'});
+            return;
+        }
         cv.circle(cx, cy, 44, withAlpha(c, 0.1));
         if (p.busy) {
             cv.arc(cx, cy, 36, 42, 0, 360, withAlpha(t.text, 0.1));
@@ -280,8 +290,8 @@ function makeUi(G, colors) {
         const seekText = s => (cv2, cx, cy2, c) => cv2.text(s, cx, cy2 + 8, 22, c, {align:'center', font:'bold'});
         roundButton(cv, t, mid - 132, cy, 38, seekText('-15'), () => a.seek(-15), 'SEEK_BACK', {off:idle || p.busy});
         roundButton(cv, t, mid, cy, 48, (cv2, cx, cy2, c) => {
-            if (p.playing && !p.paused) pauseGlyph(cv2, cx, cy2, 16, c); else playGlyph(cv2, cx + 4, cy2, 17, c);
-        }, a.toggle, 'PLAY_PAUSE', {primary:true, off:p.busy || !m.allowed});
+            if (p.playing && !p.paused && !p.showPicture) pauseGlyph(cv2, cx, cy2, 16, c); else playGlyph(cv2, cx + 4, cy2, 17, c);
+        }, a.toggle, 'PLAY_PAUSE', {primary:true, off:p.busy || !m.allowed && !p.soundOnly});
         roundButton(cv, t, mid + 132, cy, 38, seekText('+15'), () => a.seek(15), 'SEEK_FORWARD', {off:idle || p.busy || p.nearEnd});
         if (p.ended && !p.playing) cv.text('PLAY AGAIN', mid, cy + 72, 14, t.dim, {align:'center', font:'bold', spacing:2});
         cv.fillRect(ix, TOP + v.h - 72, iw, 1, withAlpha('#ffffff', 0.07));
@@ -299,8 +309,11 @@ function makeUi(G, colors) {
             cv.roundRect(x, ry + 8, 4, ch - 16, 2, c);
             const base = ry + ch / 2 + size * 0.36;
             label(cv, r.name, x + 20, base, size - 1, t.dim, 200);
-            const cw = chip(cv, STATE_WORD[r.state] || r.state, x + w - 10, ry + (ch - 24) / 2, c, {right:true, size:13, h:24});
+            // a row with something to do: a solid chip (with an arrow), and the whole row answers a tap
+            const word = (r.run && r.state === 'off' ? 'Turn on' : STATE_WORD[r.state] || r.state) + (r.run ? '  >' : '');
+            const cw = chip(cv, word, x + w - 10, ry + (ch - 24) / 2, c, {right:true, size:13, h:24, solid:!!r.run});
             label(cv, r.value, x + 230, base, size, r.state === 'off' ? t.dim : t.text, w - 230 - cw - 24);
+            if (r.run) cv.target(x, ry, w, ch, r.run, 'ROW_' + String(r.name).toUpperCase().replace(/[^A-Z0-9]+/g, '_'), 10);
         });
     }
     function qrPanel(cv, t, link, blocked, ready, caption, sub) {
@@ -345,7 +358,8 @@ function makeUi(G, colors) {
         cv.clear(t.bg);
         // a faint light from the top, so the page is not one flat black
         cv.gradientRect(0, 0, W, 200, [[0, withAlpha(t.sel || t.accent, 0.06)], [1, withAlpha(t.sel || t.accent, 0)]]);
-        const badge = m.allowed ? {text:'PARKED', color:t.ok || t.accent} : {text:m.lock === 'moving' ? 'MOVING' : 'NO SPEED SIGNAL', color:t.crit};
+        const badge = m.lock === 'parked' ? {text:'PARKED', color:t.ok || t.accent} :
+            {text:m.lock === 'moving' ? 'MOVING' : 'NO SPEED SIGNAL', color:m.allowed ? t.accent : t.crit};
         G.frame(cv, t, TABS, Math.min(m.page, PAGE.CONNECTION), [badge]);
         if (m.page === PAGE.PLAYER) drawPlayer(cv, t, m, a);
         else if (m.page === PAGE.CONNECTION) drawConnection(cv, t, m, a);

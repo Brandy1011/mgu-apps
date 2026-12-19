@@ -39,7 +39,18 @@ assert.ok(fs.readFileSync(path.join(root, 'apps/mgu_video_hub/main.js'), 'utf8')
 const which = n => { try { return cp.execFileSync('sh', ['-c', 'command -v ' + n], {encoding:'utf8'}).trim(); } catch (_) { return null; } };
 const py = which('python3.12'), node = process.execPath, wrapper = path.join(dir, 'yt-dlp');
 const run = env => cp.spawnSync(wrapper, ['--version'], {env:Object.assign({PATH:'/usr/bin:/bin'}, env), encoding:'utf8'});
-let r = run({MGU_YTDLP_PYTHON:'/nonexistent/python3'});
+// the MGU has no public CA bundle: the wrapper hands Python the tool's own (certifi), unless one is set
+const caSha = crypto.createHash('sha256').update(fs.readFileSync(path.join(dir, 'cacert.pem'))).digest('hex');
+assert.ok(readme.indexOf(caSha) >= 0, 'README carries the cacert.pem sha256 ' + caSha);
+assert.ok((fs.readFileSync(path.join(dir, 'cacert.pem'), 'utf8').match(/BEGIN CERTIFICATE/g) || []).length > 100, 'a whole CA bundle');
+const fakePy = path.join(require('os').tmpdir(), 'ytdlp-fake-python-' + process.pid);
+fs.writeFileSync(fakePy, '#!/bin/sh\necho "$SSL_CERT_FILE"\n', {mode:0o755});
+let r = cp.spawnSync(wrapper, ['--version'], {env:{PATH:'/usr/bin:/bin', MGU_YTDLP_PYTHON:fakePy}, encoding:'utf8'});
+assert.strictEqual(r.stdout.trim(), path.join(dir, 'cacert.pem'), 'SSL_CERT_FILE is the bundled CA file');
+r = cp.spawnSync(wrapper, ['--version'], {env:{PATH:'/usr/bin:/bin', MGU_YTDLP_PYTHON:fakePy, SSL_CERT_FILE:'/x/own.pem'}, encoding:'utf8'});
+assert.strictEqual(r.stdout.trim(), '/x/own.pem', 'a CA file set already is kept');
+fs.unlinkSync(fakePy);
+r = run({MGU_YTDLP_PYTHON:'/nonexistent/python3'});
 assert.strictEqual(r.status, 127); assert.ok(/needs mgu-python/.test(r.stderr));
 if (py) {
     r = run({MGU_YTDLP_PYTHON:py, MGU_YTDLP_NODE:node});
@@ -74,4 +85,9 @@ if (process.platform === 'linux' && process.arch === 'x64') {
     assert.ok(!/SyntaxError|not supported|Missing library/.test(q.stdout + q.stderr));
     fs.rmSync(tmp, {recursive:true, force:true});
 }
-console.log('mgu-video-ytdlp tests passed: catalog (required, only mgu-python), files, sha256s, Node or QuickJS runtime, solver in QuickJS');
+console.log('mgu-video-ytdlp tests passed: catalog (required, only mgu-python), files, sha256s, own CA bundle, Node or QuickJS runtime, solver in QuickJS');
+
+// Video Hub shows the car's 1.1.0 failure as a line with the remedy, not yt-dlp's cut-off text
+const {youtubeError} = require(path.join(root, 'apps/mgu_video_hub/video_bridge'));
+assert.ok(/update "Video Hub YouTube \(yt-dlp\)"/.test(youtubeError('ERROR: [youtube] OH76ZY0lQ8Q: Unable to download API page: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer certificate')));
+assert.strictEqual(youtubeError('ERROR: [youtube] abc: Something new'), 'Something new');

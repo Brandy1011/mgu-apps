@@ -25,7 +25,9 @@ function safe(name) { return String(name).replace(/[^A-Za-z0-9 ._()\-\[\],!+'&]/
 /** GET with redirects, a size cap and a timeout; resolves {status, body}. */
 function get(url, limit, redirects) {
     return new Promise((resolve, reject) => {
-        const req = https.get(url, {headers: {'User-Agent': 'MGU-GameStation', Accept: '*/*'}, timeout: 15000}, res => {
+        // Node 8 (MGU) has no https.get(url, options, cb): the options object would be taken as the callback.
+        const options = Object.assign(require('url').parse(url), {headers: {'User-Agent': 'MGU-GameStation', Accept: '*/*'}, timeout: 15000});
+        const req = https.get(options, res => {
             if ([301, 302, 307, 308].indexOf(res.statusCode) >= 0 && res.headers.location && (redirects || 0) < 3) {
                 res.resume();
                 return resolve(get(res.headers.location, limit, (redirects || 0) + 1));

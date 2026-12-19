@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="140" height="140" viewBox="0 0 140 140">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0.6" y2="1"><stop offset="0" stop-color="#2b1a14"/><stop offset="1" stop-color="#120a08"/></linearGradient>
+    <radialGradient id="hl" cx="0.5" cy="0.38" r="0.6"><stop offset="0" stop-color="#ff7a2a" stop-opacity="0.22"/><stop offset="1" stop-color="#ff7a2a" stop-opacity="0"/></radialGradient>
+    <filter id="glow" filterUnits="userSpaceOnUse" x="0" y="0" width="140" height="140"><feGaussianBlur stdDeviation="3.2" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+    <linearGradient id="rgb" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#ff3d8b"/><stop offset="0.35" stop-color="#a54bff"/><stop offset="0.65" stop-color="#2fb6ff"/><stop offset="1" stop-color="#3cf0c0"/></linearGradient>
+    <linearGradient id="heat" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#ff5a1f"/><stop offset="1" stop-color="#ffc23a"/></linearGradient>
+  </defs>
+  <rect x="2" y="2" width="136" height="136" rx="30" fill="url(#bg)"/>
+  <rect x="2" y="2" width="136" height="136" rx="30" fill="url(#hl)"/>
+  <rect x="2.75" y="2.75" width="134.5" height="134.5" rx="29.25" fill="none" stroke="#ffffff" stroke-opacity="0.10" stroke-width="1.5"/>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+
+    <path d="M44 34 C40 34 38 37 38 41 L44 86 C45 92 49 95 55 95 L88 95 C93 95 96 99 96 104 L96 110 L48 110 C38 110 33 104 32 96 L26 44 C25 36 30 30 38 30 Z" stroke="#ffffff" stroke-width="5"/>
+    <path d="M40 112 L36 124 M84 112 L88 124" stroke="#ffffff" stroke-width="5"/>
+    <g stroke="url(#heat)" stroke-width="6" filter="url(#glow)">
+      <path d="M70 80 C62 72 78 64 70 54 C62 44 78 38 70 28"/>
+      <path d="M90 80 C82 72 98 64 90 54 C82 44 98 38 90 28"/>
+      <path d="M110 80 C102 72 118 64 110 54 C102 44 118 38 110 28"/>
+    </g>
+  </g>
+</svg>

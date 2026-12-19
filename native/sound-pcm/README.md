@@ -1,4 +1,6 @@
-# Active Sound PCM Output 0.1.0 (`mgu-sound-pcm`)
+# Active Sound PCM Output 0.1.1 (`mgu-sound-pcm`)
+
+0.1.1: Die MGU hat ihren Dynamic Loader nur unter `/lib/ld-linux-x86-64.so.2` (kein `/lib64`), das Programm verlangte aber `/lib64/ld-linux-x86-64.so.2` und startete im Auto deshalb nicht (`not found`). Der Interpreter-Pfad ist jetzt mit `tools/set_elf_interpreter.py` auf den Loader der MGU gesetzt (nur der Programm-Header, Code unverändert); `build.sh` macht das ebenso. Für Tests auf einem normalen Linux denselben Pfad anlegen, z. B. `ln -s /lib64/ld-linux-x86-64.so.2 /lib/ld-linux-x86-64.so.2`.
 
 Live-Tonausgabe der Headunit für [Active Sound](../../apps/active_sound/README.md). Der MGU Store installiert das Programm unter `/var/opt/mgu-sound-pcm/current/`. Active Sound startet es als normales Kind ohne Root nur, solange Ton läuft. Dienste, offene Ports oder Einstellungen gibt es nicht.
 

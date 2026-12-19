@@ -50,8 +50,8 @@
     {
       "id": "g21_ambient",
       "kind": "app",
-      "title": "G21 Ambient",
-      "version": "0.4.7",
+      "title": "Ambient Lighting",
+      "version": "0.4.8",
       "path": "apps/g21_ambient",
       "icon": "icon.png",
       "mguHmi": [
@@ -73,8 +73,8 @@
     {
       "id": "g21_wheelheat",
       "kind": "app",
-      "title": "G21 Heating Comfort",
-      "version": "0.5.6",
+      "title": "Heating Comfort",
+      "version": "0.6.3",
       "path": "apps/g21_wheelheat",
       "icon": "icon.png",
       "mguHmi": [
@@ -96,8 +96,8 @@
     {
       "id": "mgu_gamestation",
       "kind": "app",
-      "title": "MGU GameStation",
-      "version": "0.12.0",
+      "title": "Game Station",
+      "version": "0.18.0",
       "path": "apps/mgu_gamestation",
       "icon": "icon.png",
       "mguHmi": [
@@ -107,8 +107,8 @@
         "mgu-render": "0.6.25",
         "mgu-inputgate": "1.0.0",
         "mgu-game-net": "0.1.0",
-        "mgu-gamestation-audio": "0.2.0",
-        "mgu-gamestation-retro": "0.5.0"
+        "mgu-gamestation-audio": "0.4.1",
+        "mgu-gamestation-retro": "0.7.0"
       },
       "build": {
         "python": "tools/build_store_app.py",
@@ -123,7 +123,7 @@
       "id": "mgu_video_hub",
       "kind": "app",
       "title": "MGU Video Hub",
-      "version": "0.3.3",
+      "version": "0.4.9",
       "path": "apps/mgu_video_hub",
       "icon": "icon.png",
       "mguHmi": [
@@ -135,7 +135,8 @@
         "mgu-equalizer-dsp": "0.2.3",
         "mgu-video-net": "0.1.0",
         "mgu-video-ffmpeg": "1.0.0",
-        "mgu-video-ytdlp": "1.1.0"
+        "mgu-video-ytdlp": "1.1.1",
+        "mgu-gamestation-audio": "0.4.1"
       },
       "build": {
         "python": "tools/build_store_app.py",
@@ -161,7 +162,7 @@
       "id": "mgu-video-ytdlp",
       "kind": "tool",
       "title": "Video Hub YouTube (yt-dlp 2026.12.06)",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "path": "native/video-ytdlp",
       "requires": {
         "mgu-python": "1.0.2"
@@ -197,7 +198,7 @@
       "id": "mgu-gamestation-audio",
       "kind": "tool",
       "title": "GameStation PCM Output",
-      "version": "0.2.0",
+      "version": "0.4.1",
       "path": "native/gamestation-audio",
       "mguHmi": [
         "ID7"
@@ -208,7 +209,7 @@
       "id": "mgu-gamestation-retro",
       "kind": "tool",
       "title": "GameStation Retro Cores",
-      "version": "0.5.0",
+      "version": "0.7.0",
       "path": "native/gamestation-retro",
       "mguHmi": [
         "ID7"
@@ -230,8 +231,9 @@
       "id": "gif_home",
       "kind": "app",
       "title": "GIF Home",
-      "version": "0.4.0",
+      "version": "0.4.1",
       "path": "apps/gif_home",
+      "icon": "icon.png",
       "mguHmi": [
         "ID7"
       ],
@@ -273,8 +275,9 @@
       "id": "cluster_lyrics",
       "kind": "app",
       "title": "仪表歌词",
-      "version": "0.1.512",
+      "version": "0.1.601",
       "path": "apps/cluster_lyrics",
+      "icon": "icon.png",
       "mguHmi": [
         "ID7"
       ],
@@ -294,7 +297,7 @@
       "id": "mgu_phone_terminal",
       "kind": "app",
       "title": "Phone Terminal",
-      "version": "0.1.7",
+      "version": "0.1.8",
       "path": "apps/mgu_phone_terminal",
       "icon": "icon.png",
       "mguHmi": [
@@ -327,7 +330,7 @@
       "id": "light_show",
       "kind": "app",
       "title": "Light Show",
-      "version": "0.4.9",
+      "version": "0.4.10",
       "path": "apps/light_show",
       "icon": "icon.png",
       "mguHmi": [
@@ -360,7 +363,7 @@
       "id": "active_sound",
       "kind": "app",
       "title": "主动声浪",
-      "version": "0.6.504",
+      "version": "0.6.505",
       "path": "apps/active_sound",
       "icon": "icon.png",
       "mguHmi": [
@@ -406,8 +409,9 @@
       "id": "light_flasher",
       "kind": "app",
       "title": "Light Flasher",
-      "version": "0.1.26",
+      "version": "0.1.27",
       "path": "apps/light_flasher",
+      "icon": "icon.png",
       "mguHmi": [
         "ID7"
       ],

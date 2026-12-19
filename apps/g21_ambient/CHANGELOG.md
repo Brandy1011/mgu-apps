@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.8
+
+- New app icon (same family as the other apps).
+- Renamed to **Ambient Lighting** in the installed-apps list.
+
 ## 0.4.7
 
 - Add original BMW iDrive Ambient color slot control through the MGU ComfortFunctionIuK SOME/IP field setter (FARBAUSWAHL_1..12) and live status observer.

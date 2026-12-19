@@ -124,7 +124,11 @@ function checkManifest() {
     assert.strictEqual(audioEntry.path, 'native/gamestation-audio');
     assert.strictEqual(audioEntry.version, audio.version);
     assert.strictEqual(appEntry.requires[audio.id], audio.version);
-    assert.ok(!audio.units && !audio.enable, 'PCM helper runs as a child only');
+    // 0.3.0: a service with the SmartX group plays for the app (the helper itself is still started per stream)
+    assert.deepStrictEqual(audio.units.map(u => u.name), ['mgu-gamestation-audio.service']);
+    const audioUnit = fs.readFileSync(path.join(audioRoot, audio.units[0].from), 'utf8');
+    assert.ok(audioUnit.indexOf('/var/opt/' + audio.id + '/current/server.js') >= 0);
+    assert.ok(/^User=nobody$/m.test(audioUnit) && /^NoNewPrivileges=yes$/m.test(audioUnit), 'unprivileged service');
     for (const f of audio.files) assert.ok(fs.statSync(path.join(audioRoot, f.path)).isFile());
 
     const retroPath = path.join(root, 'native/gamestation-retro');

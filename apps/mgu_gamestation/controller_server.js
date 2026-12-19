@@ -11,7 +11,7 @@ const os = require('os');
 const url = require('url');
 const page = require('./phone_page');
 const {Library, EXTENSIONS, safeName} = require('./library');
-const {detect, validRom, maxRom, platforms, byId} = require('./core_registry');
+const {detect, fits, candidates, validRom, maxRom, platforms, byId, biosConsole} = require('./core_registry');
 
 const PORT = 18878;
 const NET_STATUS_PORT = 18978;
@@ -19,6 +19,7 @@ const MAX_MESSAGE = 1024;
 const BUTTONS = new Set([].concat(...platforms.map(p => p.buttons)));
 const STALE_MS = 1600;               // phones send their buttons every 400 ms
 const TAKEOVER_MS = 2500;            // a silent slot may be taken by a reconnecting phone
+const SOUND_BACKLOG = 48 * 1024;     // ~0.5 s of 24 kHz stereo queued to a phone: newer blocks are dropped
 
 function bare(ip) { return String(ip || '').replace(/^::ffff:/, ''); }
 function privateAddress(ip) {
@@ -96,6 +97,17 @@ class ControllerServer {
         });
     }
     connected(p) { return !!(p && !p.closed && Date.now() - p.lastSeen < STALE_MS); }
+    /** The phone that plays the game sound: the first connected one that switched its sound on. */
+    soundPhone() { return this.players.find(p => this.connected(p) && p.sound) || null; }
+    soundListening() { return !!this.soundPhone(); }
+    /** One block of 24 kHz stereo S16_LE PCM to that phone (binary frame); false when none listens or it lags. */
+    sendSound(pcm) {
+        const p = this.soundPhone();
+        if (!p || !pcm.length || pcm.length > 65535) return false;
+        const queued = p.socket.writableLength === undefined ? p.socket.bufferSize : p.socket.writableLength;
+        if (queued > SOUND_BACKLOG) return false;
+        try { p.socket.write(frame(pcm, 2)); return true; } catch (_) { return false; }
+    }
     status() { return this.players.map(p => this.connected(p)); }
     pads() { return this.players.map(p => this.connected(p) ? p.keys : {}); }
 
@@ -154,6 +166,7 @@ class ControllerServer {
         if (req.method === 'GET' && q.pathname === '/roms') return json(res, 200, this.catalog());
         if (req.method === 'POST' && q.pathname === '/rom') return this.upload(req, res, q.query);
         if (req.method === 'POST' && q.pathname === '/delete') return this.remove(res, q.query);
+        if (req.method === 'POST' && q.pathname === '/bios') return this.bios(req, res, q.query);
         if (req.method === 'GET' && q.pathname === '/covers' && this.events.covers) {
             const games = [];
             Object.keys(EXTENSIONS).forEach(kind => this.library.list(kind).forEach(g => games.push({kind, name: g.name})));
@@ -167,14 +180,18 @@ class ControllerServer {
         Object.keys(EXTENSIONS).forEach(kind => {
             games[kind] = this.library.list(kind).map(g => ({name: g.name, title: g.title, size: g.size, saved: g.saved}));
         });
-        return {games, state: this.events.state ? this.events.state() : {}};
+        const bios = {};
+        platforms.forEach(p => { const status = this.library.biosStatus(p.id); if (status) bios[p.id] = status; });
+        return {games, bios, state: this.events.state ? this.events.state() : {}};
     }
     upload(req, res, query) {
         const name = safeName(typeof query.name === 'string' ? query.name : '');
-        const kind = detect(name), replace = query.replace === '1';
+        // .chd/.iso fit several consoles: the phone names the one it is for.
+        const kind = query.platform !== undefined ? (fits(query.platform, name) ? query.platform : null) : detect(name);
+        const replace = query.replace === '1';
         const declared = Number(req.headers['content-length'] || 0);
-        if (!kind || query.platform !== undefined && query.platform !== kind)
-            return reply(res, 400, 'Unsupported or ambiguous ROM format');
+        if (!kind) return reply(res, 400, query.platform === undefined && name && candidates(name).length > 1
+            ? 'Pick the console this disc image is for' : 'Unsupported or ambiguous ROM format');
         const limit = maxRom(kind), tooLarge = 'File too large (max ' + limit / 1048576 + ' MiB)';
         if (declared > limit) return reply(res, 413, tooLarge);
         if (this.activeUpload) return reply(res, 409, 'Another upload is in progress');
@@ -265,6 +282,28 @@ class ControllerServer {
         });
         req.pipe(stream);
     }
+    /** A BIOS / system file (syscard3.pce, neocdz.zip, ...): the name says which console it is for. */
+    bios(req, res, query) {
+        const name = String(query.name || ''), kind = biosConsole(name);
+        if (!kind) return reply(res, 400, 'Unknown BIOS file name: rename it as listed on this page');
+        const limit = 8 * 1048576;
+        if (Number(req.headers['content-length'] || 0) > limit) return reply(res, 413, 'BIOS file too large (max 8 MiB)');
+        const parts = [];
+        let size = 0, failed = false;
+        req.on('data', d => {
+            size += d.length;
+            if (size > limit && !failed) { failed = true; res.setHeader('Connection', 'close'); reply(res, 413, 'BIOS file too large (max 8 MiB)'); req.destroy(); return; }
+            if (!failed) parts.push(d);
+        });
+        req.on('end', () => {
+            if (failed) return;
+            try {
+                const stored = this.library.addBios(kind, name, Buffer.concat(parts, size));
+                this.log.info('[GameStation] BIOS ' + kind + '/' + stored + ' (' + size + ' bytes)');
+                reply(res, 201, 'Saved ' + stored + ' for ' + byId[kind].title + '.');
+            } catch (e) { reply(res, 400, e.message); }
+        });
+    }
     /** A box-art PNG for a game on the car (the phone fetched or converted it). */
     cover(req, res, query) {
         const kind = query.platform, name = String(query.name || '');
@@ -351,6 +390,9 @@ class ControllerServer {
                     msg.axes.every(v => typeof v === 'number' && v >= -1 && v <= 1))
                     Object.defineProperty(next, 'axes', {value: msg.axes.slice(), enumerable: false});
                 p.keys = p.waitForRelease ? {} : next; p.lastSeen = Date.now();
+            } else if (msg.type === 'sound' && typeof msg.on === 'boolean') {
+                p.sound = msg.on; p.lastSeen = Date.now();
+                if (this.events.sound) this.events.sound(p.index + 1, msg.on);
             } else if (msg.type === 'pause' || msg.type === 'resume' || msg.type === 'gameMenu') {
                 p.lastSeen = Date.now();
                 if (this.events.command) this.events.command(p.index + 1, {type: msg.type});

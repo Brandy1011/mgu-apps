@@ -104,5 +104,31 @@ async function main() {
     }
 }
 
-if (require.main === module) main().catch(e => { console.error(e); process.exit(1); });
+// Node 8 on the MGU: https.get(options, cb) only. 0.16.3 called https.get(url, options, cb), which Node 8
+// rejects with '"listener" argument must be a function' (covers offline on a G20).
+async function checkNode8Get() {
+    const https = require('https'), original = https.get;
+    const {get} = require('../apps/mgu_gamestation/covers');
+    let seen = null;
+    https.get = function (options, cb) {
+        if (arguments.length !== 2 || typeof options !== 'object' || typeof cb !== 'function')
+            throw new TypeError('"listener" argument must be a function');
+        seen = options;
+        const req = new EventEmitter(), res = new EventEmitter();
+        req.destroy = () => {};
+        res.statusCode = 200; res.headers = {}; res.resume = () => {};
+        setImmediate(() => { cb(res); res.emit('data', Buffer.from('ok')); res.emit('end'); });
+        return req;
+    };
+    try {
+        const r = await get('https://raw.githubusercontent.com/x/y/z.png?a=1', 1024);
+        assert.strictEqual(r.status, 200); assert.strictEqual(String(r.body), 'ok');
+        assert.strictEqual(seen.hostname, 'raw.githubusercontent.com');
+        assert.strictEqual(seen.path, '/x/y/z.png?a=1');
+        assert.strictEqual(seen.headers['User-Agent'], 'MGU-GameStation');
+    } finally { https.get = original; }
+    console.log('ok: cover download uses the Node 8 https.get(options, cb) form');
+}
+
+if (require.main === module) main().then(checkNode8Get).catch(e => { console.error(e); process.exit(1); });
 module.exports = {png};

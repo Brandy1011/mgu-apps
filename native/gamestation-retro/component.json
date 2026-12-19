@@ -1,7 +1,7 @@
 {
   "id": "mgu-gamestation-retro",
   "kind": "tool",
-  "version": "0.5.0",
+  "version": "0.7.0",
   "title": "GameStation Retro Cores",
   "description": "On-demand emulator worker for GameStation on x86-64 iDrive 7",
   "mguHmi": [
@@ -126,6 +126,70 @@
     },
     {
       "path": "md-LICENSE.txt",
+      "mode": "0644"
+    },
+    {
+      "path": "sgx.so",
+      "mode": "0644"
+    },
+    {
+      "path": "sgx-LICENSE.txt",
+      "mode": "0644"
+    },
+    {
+      "path": "lynx.so",
+      "mode": "0644"
+    },
+    {
+      "path": "lynx-LICENSE.txt",
+      "mode": "0644"
+    },
+    {
+      "path": "coleco.so",
+      "mode": "0644"
+    },
+    {
+      "path": "coleco-LICENSE.txt",
+      "mode": "0644"
+    },
+    {
+      "path": "vectrex.so",
+      "mode": "0644"
+    },
+    {
+      "path": "vectrex-LICENSE.txt",
+      "mode": "0644"
+    },
+    {
+      "path": "a800.so",
+      "mode": "0644"
+    },
+    {
+      "path": "a800-LICENSE.txt",
+      "mode": "0644"
+    },
+    {
+      "path": "pokemini.so",
+      "mode": "0644"
+    },
+    {
+      "path": "pokemini-LICENSE.txt",
+      "mode": "0644"
+    },
+    {
+      "path": "neogeo.so",
+      "mode": "0644"
+    },
+    {
+      "path": "neogeo-LICENSE.txt",
+      "mode": "0644"
+    },
+    {
+      "path": "megacd.so",
+      "mode": "0644"
+    },
+    {
+      "path": "megacd-LICENSE.txt",
       "mode": "0644"
     }
   ]

@@ -11,6 +11,7 @@ const { SafeDiag, bytes } = require('./safe_diag');
 const Log = require('./session_log');
 const Cycle = require('./cycle_policy');
 const E = require('./ecu_profile');
+const W = require('./window_heat');
 
 // Settings is automatically provided as ONE native tab by the renderer.
 const TABS = ['Comfort', 'Diagnostics', 'Log'];
@@ -20,6 +21,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const SEAT_MODULE_STOP_MAX_AGE_MS = 110000;
 const WHEEL_START_READ_MS = 2000;
 const WHEEL_STATUS_READ_MS = 15000;
+const ALREADY_ON_RECHECK_MS = 4000;
 
 mgu.run({
     startBeforeScreen: true,
@@ -75,6 +77,13 @@ mgu.run({
         let vehicleReportsOn = false;
         const pendingStops = new Set();
         const stopAttempts = new Map();
+        const alreadyOnSeen = new Map();
+        const windows = new W.WindowHeat({
+            readIdentity: () => ctl.readIhkaIdentity(),
+            readStatus: () => ctl.readIhkaStatus(),
+            press: key => ctl.pressIhkaKey(key),
+            record: (kind, message) => record(kind, message),
+        });
         let firstUiAt = 0, uiOpenCount = 0, cancelGeneration = 0;
         let lastVehicleRaw = '', lastVehicleLogAt = 0, latestVehicleRaw = '';
         let tab = 0, busy = false, statusBusy = false, statusAt = 0;
@@ -317,6 +326,10 @@ mgu.run({
             smbfPassengerAuto: ctx.settings.get('smbfPassengerAuto') === true,
             seatLevel: Number(ctx.settings.get('seatLevel')),
             seatMins: Number(ctx.settings.get('seatMins')),
+            rearWindowAuto: ctx.settings.get('rearWindowAuto') === true,
+            rearWindowMins: Number(ctx.settings.get('rearWindowMins')),
+            frontWindowAuto: ctx.settings.get('frontWindowAuto') === true,
+            frontWindowMins: Number(ctx.settings.get('frontWindowMins')),
         });
         // Guarded control requires the saved automatic-heating switch.
         const permitted = () => ctx.settings.get('autoEnabled') === true;
@@ -628,6 +641,26 @@ mgu.run({
                     const current = bdcLevel(did);
                     if (current === null) { intent.retryable = true; return { ok: false }; }
                     if (current > 0) {
+                        // A single "already ON" reading right after wake-up is not
+                        // proof of a manual change (seen 2026-12-15: driver seat
+                        // reported ON 16 s after ignition, never heated, and the
+                        // app gave up after one attempt). Re-check at least 4 s
+                        // later before handing the heater to the driver.
+                        const seen = alreadyOnSeen.get(intent.device);
+                        const raw = ctl.readbacks[did] && ctl.readbacks[did].raw || '';
+                        if (!seen || seen.ignition !== ignition || Date.now() - seen.at < ALREADY_ON_RECHECK_MS) {
+                            if (!seen || seen.ignition !== ignition)
+                                alreadyOnSeen.set(intent.device, { ignition, at: Date.now() });
+                            record('ALREADY ON?', intent.device + ' reports level ' + current +
+                                ' before our ON; re-check before treating it as manual | ' + raw);
+                            // Force a fresh 22 read for the re-check (no cached reply).
+                            ctl.invalidate(did);
+                            intent.retryable = true;
+                            return { ok: false };
+                        }
+                        alreadyOnSeen.delete(intent.device);
+                        record('MANUAL ON', intent.device + ' still reports level ' + current +
+                            ' on re-check; left to the driver | ' + raw);
                         markChannel(intent.device, 'manual');
                         deviceStatus.set(intent.device, { level: current, source: 'BDC ' + did.toString(16).toUpperCase(), at: Date.now() });
                         return { ok: false };
@@ -1056,6 +1089,13 @@ mgu.run({
                 }
                 await checkSteeringWheel();
                 await monitorHeaters();
+                // Rear window / windscreen: virtual climate-panel button
+                // presses with an app-side timer (window_heat.js).
+                await windows.step({ now: Date.now(), ignition: cycle.onAt,
+                    vehicleOn: vehicleReportsOn && cycle.mode === 'on' && cycle.onAt === ignition,
+                    startAllowed: vehicleReportsOn && cfg.autoEnabled && permitted() && cycle.canStart() &&
+                        now < cfg.startUntil && ctl.online,
+                    mayContinue: cycle.mayContinue(), tempC: reading.value, tempAt: reading.at, cfg });
             } catch (e) {
                 lastAction = 'Automatic heating error: ' + (e.message || String(e));
                 ctx.log.warn(lastAction);
@@ -1147,11 +1187,17 @@ mgu.run({
             // configured -> skipped (route) -> pending -> ECU ACK. An ACK is not
             // proof of physical heating.
             const blocked = key => !viaSeatModule(c, key) && !E.allows(ecuProfile, key);
+            // With the experimental seat-module switch on, say which condition is missing.
+            const skipLabel = key => {
+                const module = E.SEAT_MODULES[key];
+                const why = module && c[module.enableSetting] ? E.seatModuleBlocker(ecuProfile, c, key) : null;
+                return why ? module.id + ': ' + why : E.routeLabel(ecuProfile, key);
+            };
             const planText = (key, on, value) => {
                 if (!on) return 'Off';
                 if (!blocked(key)) return value;
                 return key !== 'wheel' && seatRoutePending(c, key) ?
-                    'Waiting for control unit' : 'Skipped: ' + E.routeLabel(ecuProfile, key);
+                    'Waiting for control unit' : 'Skipped: ' + skipLabel(key);
             };
             const confirmText = (device, key, on) => {
                 if (!on) return 'Off';
@@ -1159,7 +1205,7 @@ mgu.run({
                 const a = auto.active.get(device);
                 if (a && a.pending && key !== 'wheel' && seatRoutePending(c, key))
                     return 'waiting for control unit';
-                if (blocked(key)) return 'skipped (' + E.routeLabel(ecuProfile, key) + ')';
+                if (blocked(key)) return 'skipped (' + skipLabel(key) + ')';
                 if (key === 'wheel' && acknowledged.has(device)) {
                     const entry = ctl.readbacks[B.DID_HEAT];
                     const fresh = wheelCheck && entry && entry.at > wheelCheck.sentAt && now - entry.at <= 30000;
@@ -1186,8 +1232,19 @@ mgu.run({
                 text(cv, 'Passenger seat', 54, 365, 27, t.text);
                 text(cv, planText('passenger', c.seatPassenger, 'Level ' + c.seatLevel + ' / ' + c.seatMins + ' min'),
                     693, 365, 25, blocked('passenger') && c.seatPassenger ? t.warn : c.seatPassenger ? t.accent : t.dim, { align: 'right' });
+                const windowText = (id, on, mins) => {
+                    if (!c.autoEnabled || !on) return 'off';
+                    const ch = windows.channels[id];
+                    return ch.state === 'idle' ? mins + ' min' : ch.note;
+                };
+                text(cv, 'Rear window', 54, 409, 25, t.text);
+                text(cv, windowText('rear', c.rearWindowAuto, c.rearWindowMins), 693, 409, 24,
+                    c.autoEnabled && c.rearWindowAuto ? t.accent : t.dim, { align: 'right' });
+                text(cv, 'Windscreen', 54, 449, 25, t.text);
+                text(cv, windowText('front', c.frontWindowAuto, c.frontWindowMins), 693, 449, 24,
+                    c.autoEnabled && c.frontWindowAuto ? t.accent : t.dim, { align: 'right' });
                 if (cycle.testBypass)
-                    text(cv, 'One-shot test armed: next ignition ON skips parking time', 54, 470, 20, t.warn);
+                    text(cv, 'One-shot test armed: next ignition ON skips parking time', 54, 492, 18, t.warn);
                 G.panel(cv, t, 788, 62, 788, 445, 'Heating overview');
                 text(cv, 'BDC  ' + (ctl.online ? 'CONNECTED' : 'UNAVAILABLE'), 820, 149, 29,
                     ctl.online ? t.accent : t.warn, { font: 'bold' });
@@ -1201,7 +1258,8 @@ mgu.run({
                 text(cv, 'Remaining scheduled time (STOP button cancels)', 820, 406, 22, t.dim);
                 text(cv, 'Wheel ' + auto.remaining('Steering wheel', now) + 's   Seats ' +
                     Math.max(auto.remaining('Driver seat', now),
-                        auto.remaining('Passenger seat', now)) + 's', 820, 453, 30, t.accent);
+                        auto.remaining('Passenger seat', now)) + 's   Rear ' + windows.remaining('rear', now) +
+                    's   Front ' + windows.remaining('front', now) + 's', 820, 453, 26, t.accent);
                 if (ctx.settings.saveError)
                     text(cv, 'Settings could not be saved; see log', 820, 482, 20, t.warn);
             } else if (tab === 1 && showConditions) {

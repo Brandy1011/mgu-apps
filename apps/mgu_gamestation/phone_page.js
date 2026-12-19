@@ -11,10 +11,14 @@ const coverCode = ['coverStem', 'coverFileName', 'coverKey', 'coverTags', 'cover
     .map(n => 'var ' + n + '=' + CM[n].toString() + ';').join('\n') + '\nvar COVER_REPOS=' + JSON.stringify(CM.COVER_REPOS) + ';';
 const romTypes = Object.keys(extensions);
 const names = romTypes.reduce((out, id) => Object.assign(out, {[id]: byId[id].short}), {});
+// Extension -> consoles (.chd and .iso fit several: the phone asks which one).
 const suffix = romTypes.reduce((out, id) => {
-    extensions[id].forEach(ext => { out[ext.slice(1)] = id; });
+    extensions[id].forEach(ext => { (out[ext.slice(1)] = out[ext.slice(1)] || []).push(id); });
     return out;
 }, {});
+const biosNames = platforms.filter(p => p.bios).map(p => Object.keys(p.bios.files)).reduce((a, b) => a.concat(b), []);
+const biosHint = platforms.filter(p => p.bios).map(p => p.short + ': ' + Object.keys(p.bios.files).join(', ') +
+    (p.bios.required.length ? '' : ' (optional)')).join(' / ');
 const buttons = platforms.reduce((out, p) => Object.assign(out, {[p.id]: p.buttons}), {});
 const analog = platforms.filter(p => p.analog).map(p => p.id);
 const hexButtons = byId.chip8.buttons.map(key => '<button class="key hex" data-key="' + key + '">' +
@@ -39,6 +43,7 @@ header{display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:
 #status.good{color:var(--ok)}#status.bad{color:var(--bad)}
 #pad-ctl{font-size:18px;color:var(--ok)}
 .hbtn{background:none;border:1px solid var(--edge);color:var(--text);border-radius:999px;padding:7px 13px;font:inherit;font-size:13px;font-weight:600}
+.hbtn.on{border-color:var(--ok);color:var(--ok)}
 #pad{flex:1;display:grid;grid-template-columns:1fr auto 1fr;grid-template-rows:auto 1fr auto;align-items:center;justify-items:center;padding:10px 12px 14px;gap:8px;min-height:0}
 .shoulder{grid-row:1;width:100%;max-width:200px;height:46px;border-radius:12px 12px 22px 22px}
 #left-shoulders,#right-shoulders{display:flex;align-items:center;gap:6px;grid-row:1;width:100%}
@@ -80,7 +85,9 @@ header{display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:
 form{background:var(--panel);border:1px solid var(--edge);border-radius:14px;padding:14px;margin-top:10px}
 input[type=file]{width:100%;color:var(--text);margin:8px 0}
 .go{background:var(--p);color:#05070a;border:0;border-radius:10px;padding:11px 16px;font:inherit;font-weight:700;width:100%}
-#result{margin:10px 0 0;font-size:13px;color:var(--dim)}
+#result,#biosresult{margin:10px 0 0;font-size:13px;color:var(--dim)}
+select{width:100%;margin:0 0 8px;padding:8px;background:var(--key);color:var(--text);border:1px solid var(--edge);border-radius:9px;font:inherit}
+#bioslist div{margin:6px 0;font-size:13px}#bioslist .ok{color:var(--ok)}#bioslist .no{color:var(--warn)}
 @media (orientation:portrait){#pad{grid-template-columns:1fr 1fr;grid-template-rows:auto 1fr auto auto}#lbtn{grid-column:1}#rbtn{grid-column:2}#dpad{grid-column:1;grid-row:2}#actions{grid-column:2;grid-row:2}#mid{grid-column:1/3;grid-row:3;flex-direction:row}#hint{grid-column:1/3;grid-row:4}}
 @media (orientation:landscape) and (max-height:430px){header{padding:6px 12px}#pad{padding:4px 10px 8px}.shoulder{height:38px}#dpad,#actions{width:min(40vh,200px);height:min(40vh,200px)}#hint{display:none}}
 [hidden]{display:none!important}
@@ -88,7 +95,7 @@ input[type=file]{width:100%;color:var(--text);margin:8px 0}
 .hex{position:static;width:clamp(38px,12vw,70px);height:clamp(38px,12vw,70px);border-radius:12px;touch-action:none}
 #diag-log{width:100%;min-height:130px;color:var(--text);background:var(--panel);margin-top:10px}
 </style></head><body>
-<header><span class="badge">P<span id="player">1</span></span><span id="now">GameStation</span><span id="pad-ctl" hidden>&#127918;</span><span id="status">CONNECTING</span><button class="hbtn" id="pause" hidden>Pause</button><button class="hbtn" id="gameMenu" hidden>Game Menu</button><button class="hbtn" id="open">Games</button></header>
+<header><span class="badge">P<span id="player">1</span></span><span id="now">GameStation</span><span id="pad-ctl" hidden>&#127918;</span><span id="status">CONNECTING</span><button class="hbtn" id="sound">Sound off</button><button class="hbtn" id="pause" hidden>Pause</button><button class="hbtn" id="gameMenu" hidden>Game Menu</button><button class="hbtn" id="open">Games</button></header>
 <main id="pad">
 <div id="left-shoulders"><button class="key shoulder" id="lbtn" data-key="l">L</button><button class="key shoulder" data-key="l2">L2</button></div>
 <div id="right-shoulders"><button class="key shoulder" data-key="r2">R2</button><button class="key shoulder" id="rbtn" data-key="r">R</button></div>
@@ -102,12 +109,15 @@ input[type=file]{width:100%;color:var(--text);margin:8px 0}
 <button class="key" data-key="rRight" aria-label="Second pad right">→</button></div><button class="key small" data-key="select">SELECT</button><button class="key small" data-key="start">START</button></div>
 <div id="actions"><button class="key face" id="x" data-key="x">X</button><button class="key face" id="y" data-key="y">Y</button><button class="key face" id="cbtn" data-key="c">C</button><button class="key face" id="a" data-key="a">A</button><button class="key face" id="b" data-key="b">B</button></div>
 <div id="hexpad" hidden>${hexButtons}</div>
-<p id="hint">Join the car's Wi-Fi and keep this page open. Slide your thumb on the cross for diagonals. An Xbox or PlayStation controller paired with this phone works too: press any of its buttons once.</p>
+<p id="hint">Join the car's Wi-Fi and keep this page open. Slide your thumb on the cross for diagonals. An Xbox or PlayStation controller paired with this phone works too: press any of its buttons once. Tap Sound to hear the game on this phone, or on the car's speakers while the phone is connected by Bluetooth or CarPlay (iPhone: ring/silent switch on ring).</p>
 </main>
 <section id="games"><header><h2>Games on the car</h2><button class="hbtn" id="close">Back to pad</button></header>
 <div id="list"><div class="empty">Loading&hellip;</div>
 <form id="upload"><b>Add a game you own</b><input type="file" id="rom" accept="${Object.keys(suffix).map(ext => '.' + ext).join(',')}" required>
-<button class="go" type="submit">Upload to the car</button><p id="result">${romTypes.map(id => names[id] + ' (' + extensions[id].join(', ') + ')').join(' / ')}. Max 8 MiB / GBA 32 MiB / DS 512 MiB / PlayStation 800 MiB.</p></form></div>
+<select id="kind" hidden aria-label="Console"></select>
+<button class="go" type="submit">Upload to the car</button><p id="result">${romTypes.map(id => names[id] + ' (' + extensions[id].join(', ') + ')').join(' / ')}. Max 8 MiB / GBA 32 MiB / Neo Geo 256 MiB / DS 512 MiB / CD images 800 MiB.</p></form>
+<form id="biosform"><b>BIOS files</b><div id="bioslist" class="m"></div><input type="file" id="biosfile" accept="${biosNames.map(n => '.' + n.split('.').pop()).filter((e, i, a) => a.indexOf(e) === i).join(',')}" required>
+<button class="go" type="submit">Upload BIOS file</button><p id="biosresult">Use the file names shown (any letter case). ${biosHint}.</p></form></div>
 <div><button class="hbtn" id="refresh">Refresh games</button>
 <button class="hbtn" id="covers">Get covers</button><input type="file" id="coverfile" accept="image/*" hidden>
 <button class="hbtn" id="log">Show diagnostic log</button>
@@ -125,24 +135,42 @@ function send(obj){if(ws&&ws.readyState===1)ws.send(JSON.stringify(obj))}
 function sendKeys(){var all={},k,m;for(k in keys)if(keys[k])all[k]=true;for(k in pad.keys)all[k]=true;m={type:'buttons',keys:Object.keys(all)};if(pad.axes)m.axes=pad.axes;send(m)}
 function setKey(k,v){if(!!keys[k]===v)return;keys[k]=v;if(v&&buzz)navigator.vibrate(8);sendKeys()}
 function release(){keys={};Array.prototype.forEach.call(document.querySelectorAll('.down,.glow.on'),function(el){el.classList.remove('down');el.classList.remove('on')});sendKeys()}
-function show(){var s=$('status'),p=$('pause'),n=$('now');
+// Game sound: 24 kHz stereo PCM blocks from the car, played on a short timeline (about 0.1 s behind).
+var snd={ctx:null,on:false,next:0};
+function soundUi(){var b=$('sound');b.hidden=state.sound===false&&!snd.on;b.textContent=snd.on?'Sound on':'Sound off';b.className=snd.on?'hbtn on':'hbtn'}
+function playPcm(data){if(!snd.on||!snd.ctx||data.byteLength<4)return;var c=snd.ctx,pcm=new Int16Array(data),n=pcm.length>>1,i;
+ var buf=c.createBuffer(2,n,24000),l=buf.getChannelData(0),r=buf.getChannelData(1);
+ for(i=0;i<n;i++){l[i]=pcm[2*i]/32768;r[i]=pcm[2*i+1]/32768}
+ var t=c.currentTime;if(snd.next<t+0.02)snd.next=t+0.1;else if(snd.next>t+0.45)return;
+ var s=c.createBufferSource();s.buffer=buf;s.connect(c.destination);s.start(snd.next);snd.next+=n/24000}
+$('sound').addEventListener('click',function(){
+ if(!snd.on){var C=window.AudioContext||window.webkitAudioContext;if(!C){alert('This browser cannot play the game sound.');return}
+  try{if(!snd.ctx)snd.ctx=new C();if(snd.ctx.resume)snd.ctx.resume();
+   var u=snd.ctx.createBufferSource();u.buffer=snd.ctx.createBuffer(1,1,22050);u.connect(snd.ctx.destination);u.start(0)}catch(e){alert('Sound: '+e.message);return}
+  snd.on=true;snd.next=0}else snd.on=false;
+ send({type:'sound',on:snd.on});soundUi()});
+document.addEventListener('visibilitychange',function(){if(!document.hidden&&snd.ctx&&snd.ctx.resume)snd.ctx.resume()});
+function show(){var s=$('status'),p=$('pause'),n=$('now');soundUi();
  if(!ws||ws.readyState!==1){s.textContent='OFFLINE';s.className='bad';p.hidden=true;return}
- if(state.moving){s.textContent=state.lock==='nosignal'?'NO SPEED SIGNAL':'CAR MOVING';s.className='bad'}else if(state.paused){s.textContent='PAUSED';s.className=''}else{s.textContent='CONNECTED';s.className='good'}
+ if(state.blocked){s.textContent=state.lock==='nosignal'?'NO SPEED SIGNAL':'CAR MOVING';s.className='bad'}else if(state.paused){s.textContent='PAUSED';s.className=''}else{s.textContent=state.moving?'PASSENGER PLAY':'CONNECTED';s.className='good'}
  n.innerHTML='';if(state.title){var b=document.createElement('b');b.textContent=state.title;n.appendChild(b)}else n.textContent='Pick a game on the BMW screen';
  var allowed=BUTTONS[state.kind]||[],play=player===1?state.controllerMode!=='idrive'&&state.controllerMode!=='hybrid':
   state.players===2&&(state.controllerMode==='phones'||state.controllerMode==='hybrid');
- var enabled=!!state.title&&play&&!state.moving&&!state.paused;
+ var enabled=!!state.title&&play&&!state.blocked&&!state.paused;
  Array.prototype.forEach.call(document.querySelectorAll('[data-key]'),function(el){
   var key=el.getAttribute('data-key');el.hidden=!play||allowed.indexOf(key)<0;el.disabled=!enabled;
-  var sega=state.kind==='sms'||state.kind==='gg';
-  if(key==='a'||key==='b')el.textContent=state.kind==='a26'?'FIRE':
-    sega?(key==='a'?'1':'2'):state.kind==='pce'?(key==='a'?'I':'II'):
-    state.kind==='a78'?(key==='a'?'2':'1'):key.toUpperCase();
-  if(key==='start')el.textContent=state.kind==='sms'||state.kind==='a78'?'PAUSE':
-    state.kind==='a26'?'RESET':state.kind==='pce'?'RUN':state.kind==='ngp'?'OPTION':'START';
-  if(key==='x')el.textContent=state.kind==='a78'?'RESET':'X';
-  if(key==='y')el.textContent='Y';
-  if(key==='l'||key==='r')el.textContent=key.toUpperCase();
+  var sega=state.kind==='sms'||state.kind==='gg',pce=state.kind==='pce'||state.kind==='sgx'||state.kind==='pcecd';
+  if(key==='a'||key==='b')el.textContent=state.kind==='a26'||(state.kind==='a5200'||state.kind==='a800')&&key==='a'?'FIRE':
+    sega?(key==='a'?'1':'2'):pce?(key==='a'?'I':'II'):
+    state.kind==='a78'?(key==='a'?'2':'1'):state.kind==='vectrex'?(key==='a'?'1':'2'):key.toUpperCase();
+  if(key==='start')el.textContent=state.kind==='sms'||state.kind==='a78'||state.kind==='lynx'?'PAUSE':
+    state.kind==='a26'?'RESET':pce?'RUN':state.kind==='ngp'?'OPTION':state.kind==='coleco'?'*':'START';
+  if(key==='select')el.textContent=state.kind==='neogeo'||state.kind==='neocd'?'COIN':state.kind==='coleco'?'#':'SELECT';
+  if(key==='x')el.textContent=state.kind==='a78'?'RESET':state.kind==='neogeo'||state.kind==='neocd'?'D':
+    state.kind==='vectrex'?'3':state.kind==='coleco'?'2':'X';
+  if(key==='y')el.textContent=state.kind==='vectrex'?'4':state.kind==='coleco'?'1':'Y';
+  if(key==='l'||key==='r')el.textContent=state.kind==='lynx'?(key==='l'?'OPT 1':'OPT 2'):state.kind==='coleco'?(key==='l'?'3':'4'):
+    state.kind==='pokemini'?'SHAKE':state.kind==='a800'?'OPTION':key.toUpperCase();
   if(state.kind==='ps1'){
    var labels={a:'✕',b:'○',x:'△',y:'□',l:'L1',r:'R1'};
    if(labels[key])el.textContent=labels[key]
@@ -157,9 +185,9 @@ function show(){var s=$('status'),p=$('pause'),n=$('now');
  $('mid').hidden=!play||allowed.indexOf('start')<0&&allowed.indexOf('select')<0;
  $('gameMenu').hidden=!state.title||!play||!state.gameMenu;
  p.hidden=!state.title||!play;p.textContent=state.paused?'Resume':'Pause'}
-function connect(){ws=new WebSocket('ws://'+location.host+'/?t='+encodeURIComponent(token)+'&p='+player);
- ws.onopen=function(){release();clearInterval(timer);timer=setInterval(sendKeys,400);show()};
- ws.onmessage=function(e){try{var m=JSON.parse(e.data);if(m.type==='state'){if(state.kind!==m.kind||state.title!==m.title||m.paused||m.moving||state.controllerMode!==m.controllerMode)release();state=m;show()}}catch(_){}};
+function connect(){ws=new WebSocket('ws://'+location.host+'/?t='+encodeURIComponent(token)+'&p='+player);ws.binaryType='arraybuffer';
+ ws.onopen=function(){release();clearInterval(timer);timer=setInterval(sendKeys,400);if(snd.on)send({type:'sound',on:true});show()};
+ ws.onmessage=function(e){if(typeof e.data!=='string'){playPcm(e.data);return}try{var m=JSON.parse(e.data);if(m.type==='state'){if(state.kind!==m.kind||state.title!==m.title||m.paused||m.blocked||state.controllerMode!==m.controllerMode)release();state=m;show()}}catch(_){}};
  ws.onclose=function(){clearInterval(timer);release();show();setTimeout(connect,1500)};
  ws.onerror=function(){};}
 // Buttons: each follows its own finger (several at once).
@@ -171,7 +199,7 @@ Array.prototype.forEach.call(document.querySelectorAll('[data-key]'),function(b)
 // D-pad: one touch area, direction from the thumb's position (8 ways, small dead zone).
 (function(){var pad=$('dpad'),id=null,dirs=['up','down','left','right'];
  function apply(set){dirs.forEach(function(d){var v=set.indexOf(d)>=0;$('g-'+d).classList.toggle('on',v);setKey(d,v)})}
- function at(e){if(state.paused||state.moving)return [];var r=pad.getBoundingClientRect(),x=(e.clientX-r.left)/r.width-.5,y=(e.clientY-r.top)/r.height-.5,s=[];
+ function at(e){if(state.paused||state.blocked)return [];var r=pad.getBoundingClientRect(),x=(e.clientX-r.left)/r.width-.5,y=(e.clientY-r.top)/r.height-.5,s=[];
   if(Math.sqrt(x*x+y*y)<.1)return s;var a=Math.atan2(y,x)*180/Math.PI;
   if(a>-157.5&&a<-22.5)s.push('up');if(a>22.5&&a<157.5)s.push('down');if(a>112.5||a<-112.5)s.push('left');if(a>-67.5&&a<67.5)s.push('right');return s}
  pad.addEventListener('pointerdown',function(e){e.preventDefault();id=e.pointerId;try{pad.setPointerCapture(id)}catch(_){}apply(at(e))});
@@ -184,8 +212,10 @@ $('pause').addEventListener('click',function(){send({type:state.paused?'resume':
 // Games panel: list, delete, upload.
 function size(n){return n>=1048576?(n/1048576).toFixed(1)+' MB':Math.max(1,Math.round(n/1024))+' KB'}
 function load(){fetch(api('/roms')).then(function(r){if(!r.ok)throw Error('HTTP '+r.status);return r.json()}).then(render).catch(function(e){
- var l=$('list'),f=$('upload');l.innerHTML='';var d=document.createElement('div');d.className='empty';d.textContent='Cannot load the list: '+e.message;l.appendChild(d);l.appendChild(f)})}
-function render(data){var l=$('list'),f=$('upload');l.innerHTML='';
+ var l=$('list'),f=$('upload'),bf=$('biosform');l.innerHTML='';var d=document.createElement('div');d.className='empty';d.textContent='Cannot load the list: '+e.message;l.appendChild(d);l.appendChild(f);l.appendChild(bf)})}
+function renderBios(bios){var b=$('bioslist');b.innerHTML='';Object.keys(bios||{}).forEach(function(kind){var s=bios[kind],d=document.createElement('div');
+ d.className=s.ready?'ok':'no';d.textContent=(NAMES[kind]||kind)+': '+s.files.map(function(f){return f.name+(f.present?' \u2713':f.required?' missing':' (optional)')}).join(', ');b.appendChild(d)})}
+function render(data){var l=$('list'),f=$('upload'),bf=$('biosform');l.innerHTML='';renderBios(data.bios);
  Object.keys(NAMES).forEach(function(kind){var games=(data.games||{})[kind]||[],h=document.createElement('div');h.className='sec';h.textContent=NAMES[kind]+' \\u00b7 '+games.length;l.appendChild(h);
   if(!games.length){var e=document.createElement('div');e.className='empty';e.textContent='No games yet.';l.appendChild(e)}
   games.forEach(function(g){var r=document.createElement('div');r.className='row';var t=document.createElement('div');t.className='t';t.textContent=g.title;
@@ -195,13 +225,23 @@ function render(data){var l=$('list'),f=$('upload');l.innerHTML='';
     fetch(api('/delete?platform='+kind+'&name='+encodeURIComponent(g.name)),{method:'POST'}).then(function(r){return r.text().then(function(t){if(!r.ok)throw Error(t)})}).then(load).catch(function(e){alert(e.message)})};
    var c=document.createElement('button');c.className='cov';c.textContent='Cover';c.onclick=function(){pickCover(kind,g.name)};
    r.appendChild(t);r.appendChild(c);r.appendChild(d);l.appendChild(r)})});
- l.appendChild(f)}
+ l.appendChild(f);l.appendChild(bf)}
 function upload(file,kind,replace){var res=$('result');res.textContent='Uploading\\u2026';
  return fetch(api('/rom?platform='+kind+'&name='+encodeURIComponent(file.name)+(replace?'&replace=1':'')),{method:'POST',body:file}).then(function(r){return r.text().then(function(t){
   if(r.status===409&&!replace&&t.indexOf('already exists')>=0){if(confirm('A game with this name is already on the car. Replace it?'))return upload(file,kind,true);res.textContent='Not uploaded.';return}
   if(!r.ok)throw Error(t);res.textContent=t;load()})}).catch(function(e){res.textContent=e.message})}
+function kindsOf(file){return file?EXT[(file.name.split('.').pop()||'').toLowerCase()]||[]:[]}
+$('rom').addEventListener('change',function(){var kinds=kindsOf($('rom').files[0]),s=$('kind');s.innerHTML='';
+ if(kinds.length>1){var o=document.createElement('option');o.value='';o.textContent='Which console is this disc for?';s.appendChild(o);
+  kinds.forEach(function(k){var o=document.createElement('option');o.value=k;o.textContent=NAMES[k];s.appendChild(o)})}
+ s.hidden=kinds.length<2});
 $('upload').addEventListener('submit',function(e){e.preventDefault();var file=$('rom').files[0];if(!file)return;
- var ext=(file.name.split('.').pop()||'').toLowerCase(),kind=EXT[ext];if(!kind){$('result').textContent='Unsupported file type .'+ext;return}upload(file,kind,false)});
+ var kinds=kindsOf(file),kind=kinds.length>1?$('kind').value:kinds[0];
+ if(!kinds.length){$('result').textContent='Unsupported file type .'+(file.name.split('.').pop()||'');return}
+ if(!kind){$('result').textContent='Pick the console this disc image is for.';return}upload(file,kind,false)});
+$('biosform').addEventListener('submit',function(e){e.preventDefault();var file=$('biosfile').files[0],res=$('biosresult');if(!file)return;
+ res.textContent='Uploading\u2026';fetch(api('/bios?name='+encodeURIComponent(file.name)),{method:'POST',body:file}).then(function(r){return r.text().then(function(t){
+  if(!r.ok)throw Error(t);res.textContent=t;load()})}).catch(function(e){res.textContent=e.message})});
 $('open').addEventListener('click',function(){release();$('games').className='open';load()});
 $('close').addEventListener('click',function(){$('games').className=''});
 $('refresh').addEventListener('click',load);
@@ -250,7 +290,7 @@ function pollPad(){var list=[],g=null,i,next={},id='',k,changed=false;
   for(k in all)if(allowed.indexOf(k)>=0)next[k]=true;
   var ax=ANALOG.indexOf(state.kind)>=0?padAxes(g.axes):null;if(String(ax)!==String(pad.axes)){pad.axes=ax;changed=true}
   var home=!!g.buttons[16]&&g.buttons[16].pressed;if(home&&!pad.home)send({type:'gameMenu'});pad.home=home}
- if(state.paused||state.moving||$('games').className==='open'){next={};if(pad.axes){pad.axes=null;changed=true}}
+ if(state.paused||state.blocked||$('games').className==='open'){next={};if(pad.axes){pad.axes=null;changed=true}}
  for(k in next)if(!pad.keys[k])changed=true;for(k in pad.keys)if(!next[k])changed=true;
  pad.keys=next;if(changed){if(buzz&&Object.keys(next).length)navigator.vibrate(4);sendKeys()}
  if(id!==pad.id){pad.id=id;var c=$('pad-ctl');c.hidden=!id;c.title=id;if(id)$('hint').textContent='Controller: '+id+'. Keep this page open with the screen on.'}

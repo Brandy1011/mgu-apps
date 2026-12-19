@@ -80,6 +80,7 @@ function boot(t, car, settingsOverride, dir, env) {
                     wheelUntil = Date.now() + data[2] * 1000;
                 return reply;
             }
+            if (sid === 0x31 && car.routine) return car.routine(addr, data);
             return null;
         }
     }
@@ -859,4 +860,146 @@ test('the start-conditions view renders real values', async t => {
     assert.match(lines, /AutoHeat enabled: YES/);
     assert.match(lines, /Required OFF duration: 10 min/);
     assert.match(lines, /Final blocking reason: vehicle not drive-ready/);
+});
+
+// --- 0.5.7: a seat that reports ON once right after wake-up --------------
+// 15 December log: E432 reported ON 16 s after ignition, the app marked the
+// driver seat as manual after a single reading and never sent ON.
+test('G21: one early "already ON" seat reading is re-checked, then ON is sent', async t => {
+    withTimers(t);
+    // The seat reports ON only while the first ON attempt is planned.
+    let app = null;
+    const plans = () => app ? app.kinds('PLAN').filter(e => /Driver seat ON/.test(e.message)).length : 0;
+    const car = Object.assign({}, G21, {
+        '40:e432': () => plans() === 1 ? pos(0xE432, 1, 3, 20, 20, 0, 0, 0, 0, 0) : G21['40:e432'],
+    });
+    app = boot(t, car, { wheelAuto: false, seatPassenger: false });
+    await app.drive(93);
+    await app.tick(60000);
+    assert(app.kinds('ALREADY ON?').some(e => /Driver seat reports level 3/.test(e.message)));
+    assert.equal(app.kinds('MANUAL ON').length, 0);
+    assert(wrote(app, 0xE432).some(w => w.data[2] === 3), 'driver seat ON sent after the re-check');
+});
+
+test('G21: a seat that stays ON on re-check is left to the driver', async t => {
+    withTimers(t);
+    const car = Object.assign({}, G21, { '40:e432': pos(0xE432, 1, 2, 20, 20, 0, 0, 0, 0, 0) });
+    const app = boot(t, car, { wheelAuto: false, seatPassenger: false });
+    await app.drive(93);
+    await app.tick(60000);
+    assert(app.kinds('ALREADY ON?').length >= 1);
+    assert(app.kinds('MANUAL ON').some(e => /Driver seat still reports level 2/.test(e.message)));
+    assert.equal(wrote(app, 0xE432).length, 0, 'no write over a manual seat setting');
+});
+
+// --- 0.6.0: rear window / windscreen via virtual IHKA buttons -------------
+test('G21: rear window and windscreen switch ON by IHKA button and OFF after their own timers', async t => {
+    withTimers(t);
+    const heat = { 0x02: 0, 0x1A: 0 };
+    const presses = [];
+    const car = Object.assign({}, G21, {
+        '78:d8db': () => pos(0xD8DB, ...Array.from({ length: 28 }, (_, i) => i === 5 ? heat[0x02] : i === 6 ? heat[0x1A] : 0)),
+        routine(addr, data) {
+            assert.equal(addr, 0x78);
+            assert.deepEqual(data.slice(0, 3), [0x01, 0xA1, 0x26]);
+            presses.push(data.slice(3));
+            if (data[4] === 1) heat[data[3]] = heat[data[3]] ? 0 : 1;
+            return [0x71, 0x01, 0xA1, 0x26, ...new Array(41).fill(0)];
+        },
+    });
+    const app = boot(t, car, { wheelAuto: false, seatDriver: false, seatPassenger: false,
+        rearWindowAuto: true, rearWindowMins: 6, frontWindowAuto: true, frontWindowMins: 3 });
+    await app.drive(93);
+    await app.tick(60000);
+    assert.equal(heat[0x02], 1, 'rear window ON');
+    assert.equal(heat[0x1A], 1, 'windscreen ON');
+    assert.deepEqual(presses, [[0x02, 1], [0x02, 0], [0x1A, 1], [0x1A, 0]], 'press and release each');
+    assert(app.kinds('WINDOW ON').length === 2);
+    assert.match(app.screen().join('\n'), /Rear window[\s\S]*ON \(app timer\)/);
+    await app.tick(150000);
+    assert.equal(heat[0x1A], 0, 'windscreen OFF after 3 min');
+    assert.equal(heat[0x02], 1);
+    await app.tick(200000);
+    assert.equal(heat[0x02], 0, 'rear window OFF after 6 min');
+    assert.equal(presses.length, 8);
+    assert.equal(app.writes().filter(w => w.sid === 0x2E).length, 0, 'no BDC write');
+});
+
+test('G21: window heating stays off when its setting is off', async t => {
+    withTimers(t);
+    let routines = 0;
+    const car = Object.assign({}, G21, { routine() { routines++; return null; } });
+    const app = boot(t, car, { wheelAuto: false, seatDriver: false, seatPassenger: false });
+    await app.drive(93);
+    await app.tick(60000);
+    assert.equal(routines, 0);
+});
+
+// --- issue #28: G30 (2019), BDC_G11 with FAS_G11/BFS_G11 comfort seats --------
+const G30_IDS = { '40:f150': pos(0xF150, 0x0F, 0x20, 0x50), '78:f150': pos(0xF150, 0x0F, 0x21, 0xB0),
+    '40:e432': nrc(0x31), '40:e430': nrc(0x31), '40:e434': nrc(0x31) };
+
+test('issue #28: G30 with BDC_G11 heats both seats through SMFA/SMBF D714', async t => {
+    withTimers(t);
+    const app = boot(t, Object.assign(renewableSeats(), G30_IDS),
+        Object.assign({}, smfaSettings, smbfSettings, { wheelAuto: true, seatLevel: 3, seatMins: 2 }));
+    await app.drive(93);
+    await app.tick(25000);
+    const profile = JSON.parse(app.values._ecuProfile);
+    assert.equal(profile.ecus.BDC.sgbd, 'BDC_G11');
+    assert.deepEqual(seatWrites(app, 0x6D).map(w => w.data[2]), [3]);
+    assert.deepEqual(seatWrites(app, 0x6E).map(w => w.data[2]), [3]);
+    assert(wrote(app, 0xD074).length >= 1, 'wheel still via BDC');
+    assert.equal(wrote(app, 0xE432).length + wrote(app, 0xE430).length, 0, 'no BDC seat write');
+    const screen = app.screen().join('\n');
+    assert.match(screen, /Driver seat: SMFA ACK/);
+    assert.match(screen, /Passenger seat: SMBF ACK/);
+    await app.tick(150000);
+    assert.deepEqual(seatWrites(app, 0x6D).map(w => w.data[2]), [3, 3, 0], 'renewed once, OFF after 2 min');
+});
+
+test('issue #28: an unverified BDC variant names the reason on screen and in the log', async t => {
+    withTimers(t);
+    const car = Object.assign(renewableSeats(), G30_IDS, { '40:f150': pos(0xF150, 0x0F, 0x19, 0xC0) });
+    const app = boot(t, car, Object.assign({}, smfaSettings, { wheelAuto: false, seatPassenger: false }));
+    await app.drive(93);
+    await app.tick(25000);
+    assert.equal(app.writes().length, 0);
+    assert(app.kinds('SKIP').some(e => /experimental SMFA control blocked: BDC variant BDC not verified/.test(e.message)));
+    assert.match(app.screen().join("\n"), /Skipped: SMFA: BDC variant BDC not verified/);
+});
+
+test('issue #28: G30 with IHKA_G11 switches rear window and windscreen by IHKA button', async t => {
+    withTimers(t);
+    const heat = { 0x02: 0, 0x1A: 0 };
+    const car = Object.assign(renewableSeats(), G30_IDS, {
+        '78:d8db': () => pos(0xD8DB, ...Array.from({ length: 28 }, (_, i) => i === 5 ? heat[0x02] : i === 6 ? heat[0x1A] : 0)),
+        routine(addr, data) {
+            if (data[4] === 1) heat[data[3]] = heat[data[3]] ? 0 : 1;
+            // IHKA_G11 RES_0xA126_R: 42 bytes (no trailing reserve bytes).
+            return [0x71, 0x01, 0xA1, 0x26, ...new Array(42).fill(0)];
+        },
+    });
+    const app = boot(t, car, { wheelAuto: false, seatDriver: false, seatPassenger: false,
+        rearWindowAuto: true, rearWindowMins: 6, frontWindowAuto: true, frontWindowMins: 3 });
+    await app.drive(93);
+    await app.tick(60000);
+    assert.deepEqual([heat[0x02], heat[0x1A]], [1, 1]);
+    assert(app.kinds('WINDOW IHKA').some(e => /IHKA_G11 \(0F21B0\) verified/.test(e.message)));
+    await app.tick(400000);
+    assert.deepEqual([heat[0x02], heat[0x1A]], [0, 0], 'both OFF after their app timers');
+});
+
+test('window heating is skipped on an unverified IHKA variant (IHKA_G09) without any press', async t => {
+    withTimers(t);
+    let routines = 0;
+    const car = Object.assign({}, G21, { '78:f150': pos(0xF150, 0x0F, 0x28, 0x38),
+        routine() { routines++; return null; } });
+    const app = boot(t, car, { wheelAuto: false, seatDriver: false, seatPassenger: false,
+        rearWindowAuto: true, rearWindowMins: 6 });
+    await app.drive(93);
+    await app.tick(60000);
+    assert.equal(routines, 0);
+    assert(app.kinds('WINDOW SKIP').some(e => /IHKA IHKA_G09 \(0F2838\) is not IHKA_G05 \/ IHKA_G11/.test(e.message)));
+    assert.match(app.screen().join('\n'), /Rear window[\s\S]*IHKA IHKA_G09 not verified/);
 });

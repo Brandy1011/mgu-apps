@@ -81,10 +81,10 @@ function consoleLines(events, warnings, sinceAt) {
 
 function filterEvents(events, filter) {
     const patterns = {
-        AutoHeat: /^(AUTO|START|BACKGROUND|PLAN)/,
+        AutoHeat: /^(AUTO|START|BACKGROUND|PLAN|WINDOW)/,
         Vehicle: /^VEHICLE/,
         Cycle: /CYCLE|SESSION|PROCESS START/,
-        Commands: /COMMAND|ACK|REJECT|BLOCK|STOP/,
+        Commands: /COMMAND|ACK|REJECT|BLOCK|STOP|WINDOW (PRESS|ON|OFF)/,
         ECU: /ECU|^READ|^SMFA|^SMBF|^SDK$/,
         Readback: /READBACK|^READ|STATUS|CONFIRMED|OVERRIDE/,
         'SDK debug': /^SDK/,

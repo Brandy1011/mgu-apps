@@ -1,4 +1,4 @@
-# Sitzheizung: DIDs aus den SGBDs (FAS_G11, BFS_G11, IHKA_G05)
+# Sitzheizung: DIDs aus den SGBDs (FAS_G11, BFS_G11, IHKA_G05, IHKA_G11)
 
 Stand 18.11.2026. Quellen: `Ecu.zip` des Nutzers (EDIABAS-PRGs vom 02.12.2022), nur die Tabellen
 gelesen mit `tools/sgbd_tables.py`. Grot110s anschließende Fahrzeugtests stehen im Abschnitt unten.
@@ -9,6 +9,7 @@ Die BimmerLink- und BimmerCode-Daten selbst liegen nicht im Repo.
 | `fas_g11.prg` | `ff005e2288d05e0c84459b0da1809f81` | `0x6D` SMFA (Fahrersitz) | `0F21F0` |
 | `bfs_g11.prg` | `24214d438308628d4a278d171c55015c` | `0x6E` SMBF (Beifahrersitz) | `0F21F0` |
 | `ihka_g05.prg` | `818700ebf0fc970b6c5f1478dfc41b88` | `0x78` IHKA4 | `0F2830` (G09: `0F2838` → `IHKA_G09`) |
+| `ihka_g11.prg` | `69c5d6852553ce59f4c222aacb33f146` | `0x78` IHKA (G30/G11, Issue #28) | `0F21B0` |
 
 Index-Zuordnung aus `apps/light_show/sgbd-index.js`. Für dieselben Adressen gibt es auch
 `FAS_I20`/`BFS_I20` (`0F2CB0`) und `FAS_01`/`FAS_12`; deren PRGs sind hier nicht ausgewertet.
@@ -94,6 +95,28 @@ Das wäre ein zweiter möglicher Weg: Der virtuelle Tastendruck läuft durch die
 Fahrzeuglogik (IHKA → Sitzmodul). Ein Druck schaltet aber nur eine Stufe weiter; die App müsste die
 Stufe vorher über `D8DB` lesen und danach prüfen. Ob „gedrückt“ ohne „losgelassen“ hängen bleibt,
 ist nicht beschrieben.
+
+### Scheibenheizung (für G21 Heating Comfort 0.6.0)
+
+- `D8DB` Byte 5 `STAT_KLIMA_VORN_PRG_HHS_EIN` (Heckscheibe), Byte 6 `STAT_KLIMA_VORN_PRG_HFS_EIN`
+  (Frontscheibe), Tabelle `TAB_KLIMA_SCHEIBENHEIZUNG`: 0 AUS, 1 EIN, 2 getaktet, 0xFF ungültig.
+- `TAB_TASTEN_KLIMA`: `0x02` HHS, `0x03` ENTFROSTUNG, `0x1A` HFS.
+- `RES_0xA126_R` (Antwort auf `31 01 A126`): Byte 1 `STAT_TASTE_HHS_EIN`, Byte 24 `STAT_TASTE_HFS_EIN`
+  (0 nicht gedrückt, 1 gedrückt, 2 nicht verbaut).
+
+### IHKA_G11 (`ihka_g11.prg`, 19.12.2026)
+
+Tabellenvergleich mit `ihka_g05.prg` (`tools/sgbd_tables.py`):
+
+- `RES_0xD8DB_D` (28 Byte), `TAB_KLIMA_SCHEIBENHEIZUNG`, `TAB_TASTEN_KLIMA` (40 Tasten) und
+  `TAB_TASTENSTATUS_KLIMA`: identisch. Sitzheizung Byte 19/20, HHS Byte 5, HFS Byte 6, Tasten `0x02` / `0x1A`.
+- `ARG_0xA126_R`: gleiche Argumente `TASTE`, `AKTION` (je 1 Byte; nur die Spalte L/H ist `-` statt `high`).
+- `RES_0xA126_R`: Byte 0…41 gleich (HHS Byte 1, HFS Byte 24). IHKA_G11 hat die sechs Reserve-Bytes
+  `STAT_RESERVE_1…6` am Ende nicht; bei Byte 27/28 (Sitzlüftung) fehlt nur der Zusatz „255 = ungültig“ im INFO-Text.
+- `SG_FUNKTIONEN`: `0xA126 TASTEN_KLIMA_BT` (Service `31`) und `0xD8DB FUNKTIONSSTATUS_KLIMA` (Service `22`) vorhanden.
+
+Heating Comfort 0.6.3 wertet deshalb `D8DB` der IHKA_G11 aus und lässt die Scheibenheizung dort zu.
+Im Fahrzeug ist das noch nicht geprüft.
 
 ## Abgleich mit BimmerLink-Daten (18.11.2026)
 
