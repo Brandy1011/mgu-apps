@@ -16,8 +16,17 @@
  * only ever sent after a fresh status read that shows the opposite state, and
  * an unreadable state never leads to a press. The app keeps its own timer and
  * switches the heater off with a second press, again only after reading ON.
+ *
+ * The byte positions and key codes come from IHKA_G05.prg only. Before the first
+ * press of a drive the app reads the IHKA identification (22 F150) and works
+ * only with IHKA_G05 (index 0F2830); IHKA_G09/G11 and unknown variants are
+ * skipped, because their D8DB layout and key table are not verified.
  */
+const { sgbdName } = require('./ecu_profile');
+
 const IHKA = 0x78;
+const DID_ID = 0xF150;
+const IHKA_G05_INDEX = '0F2830';
 const DID_STATUS = 0xD8DB;
 const ROUTINE = 0xA126;
 const WINDOWS = {
@@ -32,6 +41,10 @@ const MONITOR_MS = 30000;
 const READ_RETRY_MS = 5000;
 const MAX_READ_FAILS = 3;
 const MAX_PRESSES = 2;
+// Busy channel / transport not accepting yet: retry soon, not a failed read.
+const TRANSIENT_RE = /busy|TEMPORARILY_NOT_ACCEPTED|transport refused/i;
+const TRANSIENT_RETRY_MS = 2000;
+const MAX_TRANSIENT = 10;
 
 /** Positive D8DB payload (after 62 D8 DB) -> { rear, front } with
  * 0 off, 1 on, 2 pulsed, null = invalid / missing. */
@@ -51,13 +64,20 @@ function acceptRoutine(uds) {
         (uds[0] === 0x71 && uds[1] === 0x01 && uds[2] === (ROUTINE >> 8) && uds[3] === (ROUTINE & 255)) ||
         (uds[0] === 0x7F && uds[1] === 0x31));
 }
-function acceptStatus(uds) {
-    return Array.isArray(uds) && uds.length >= 3 && (
-        (uds[0] === 0x62 && uds[1] === 0xD8 && uds[2] === 0xDB) || (uds[0] === 0x7F && uds[1] === 0x22));
+function acceptRead(did) {
+    return uds => Array.isArray(uds) && uds.length >= 3 && (
+        (uds[0] === 0x62 && uds[1] === (did >> 8) && uds[2] === (did & 255)) || (uds[0] === 0x7F && uds[1] === 0x22));
+}
+const acceptStatus = acceptRead(DID_STATUS);
+/** Identification payload (after 62 F1 50) -> variant index like "0F2830". */
+function indexOf(payload) {
+    return Array.isArray(payload) && payload.length >= 3 ?
+        payload.slice(0, 3).map(n => n.toString(16).toUpperCase().padStart(2, '0')).join('') : null;
 }
 
 /**
  * One controller per ignition. io:
+ *   readIdentity() -> { ok, index, raw, error }
  *   readStatus() -> { ok, status: {rear, front}, raw, error }
  *   press(key)   -> { ok, keyStates: [..] | null, raw, error }
  *   record(kind, message)
@@ -74,9 +94,42 @@ class WindowHeat {
         this.ignition = ignition;
         this.coldSince = null;
         this.fired = false;
+        this.identity = { state: 'unknown', note: '', nextAt: 0, fails: 0, transient: 0 };
         for (const id of Object.keys(WINDOWS))
             this.channels[id] = { id, state: 'idle', note: 'no command', nextAt: 0,
-                fails: 0, presses: 0, deadline: 0, actual: null };
+                fails: 0, transient: 0, presses: 0, deadline: 0, actual: null };
+    }
+    /** Once per drive, before the first press: only IHKA_G05 is verified. */
+    async ensureIdentity(now) {
+        const idt = this.identity;
+        if (idt.state !== 'unknown') return idt.state === 'ok';
+        if (now < idt.nextAt) return false;
+        const r = await this.io.readIdentity();
+        if (r.ok && r.index === IHKA_G05_INDEX) {
+            idt.state = 'ok';
+            this.io.record('WINDOW IHKA', 'IHKA_G05 (' + r.index + ') verified for window heating | ' + r.raw);
+            return true;
+        }
+        const block = (note, message) => {
+            Object.assign(idt, { state: 'blocked', note });
+            this.io.record('WINDOW SKIP', message);
+            return false;
+        };
+        if (r.ok) {
+            const name = sgbdName(IHKA, r.index) || 'unknown variant';
+            return block('IHKA ' + name + ' not verified', 'IHKA ' + name + ' (' + r.index + ') is not IHKA_G05 (' +
+                IHKA_G05_INDEX + '); its status bytes and button codes are not verified, nothing sent | ' + r.raw);
+        }
+        if (TRANSIENT_RE.test(r.error || '') && ++idt.transient < MAX_TRANSIENT) {
+            idt.nextAt = now + TRANSIENT_RETRY_MS;
+            return false;
+        }
+        idt.fails++;
+        idt.nextAt = now + READ_RETRY_MS;
+        if (idt.fails >= MAX_READ_FAILS)
+            return block('IHKA identity unreadable', 'IHKA identification (22 F150) unreadable: ' +
+                (r.error || 'no reply') + '; nothing sent | ' + (r.raw || '-'));
+        return false;
     }
     remaining(id, now) {
         const c = this.channels[id];
@@ -124,6 +177,10 @@ class WindowHeat {
         const r = await this.io.readStatus();
         const value = r.ok ? r.status[id] : null;
         if (r.ok) { c.actual = value; c.fails = 0; return { value, raw: r.raw }; }
+        if (TRANSIENT_RE.test(r.error || '') && ++c.transient < MAX_TRANSIENT) {
+            c.nextAt = now + TRANSIENT_RETRY_MS;
+            return { error: r.error, raw: r.raw, transient: true };
+        }
         c.fails++;
         c.nextAt = now + READ_RETRY_MS;
         return { error: r.error || 'no reply', raw: r.raw };
@@ -154,6 +211,10 @@ class WindowHeat {
         if (now < c.nextAt) return;
 
         if (c.state === 'starting') {
+            if (!(await this.ensureIdentity(now))) {
+                if (this.identity.state === 'blocked') this.finish(id, this.identity.note);
+                return;
+            }
             const r = await this.read(id, c, now);
             if (r.error) {
                 if (c.fails >= MAX_READ_FAILS) {
@@ -265,5 +326,5 @@ class WindowHeat {
     }
 }
 
-module.exports = { IHKA, DID_STATUS, ROUTINE, WINDOWS, COLD_DWELL_MS, decodeStatus, label, isOn,
-    pressRequest, acceptRoutine, acceptStatus, WindowHeat };
+module.exports = { IHKA, DID_ID, DID_STATUS, IHKA_G05_INDEX, ROUTINE, WINDOWS, COLD_DWELL_MS, decodeStatus,
+    label, isOn, indexOf, pressRequest, acceptRoutine, acceptRead, acceptStatus, WindowHeat };

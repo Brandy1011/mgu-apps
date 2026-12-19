@@ -934,3 +934,51 @@ test('G21: window heating stays off when its setting is off', async t => {
     await app.tick(60000);
     assert.equal(routines, 0);
 });
+
+// --- issue #28: G30 (2019), BDC_G11 with FAS_G11/BFS_G11 comfort seats --------
+const G30_IDS = { '40:f150': pos(0xF150, 0x0F, 0x20, 0x50), '78:f150': pos(0xF150, 0x0F, 0x21, 0xB0),
+    '40:e432': nrc(0x31), '40:e430': nrc(0x31), '40:e434': nrc(0x31) };
+
+test('issue #28: G30 with BDC_G11 heats both seats through SMFA/SMBF D714', async t => {
+    withTimers(t);
+    const app = boot(t, Object.assign(renewableSeats(), G30_IDS),
+        Object.assign({}, smfaSettings, smbfSettings, { wheelAuto: true, seatLevel: 3, seatMins: 2 }));
+    await app.drive(93);
+    await app.tick(25000);
+    const profile = JSON.parse(app.values._ecuProfile);
+    assert.equal(profile.ecus.BDC.sgbd, 'BDC_G11');
+    assert.deepEqual(seatWrites(app, 0x6D).map(w => w.data[2]), [3]);
+    assert.deepEqual(seatWrites(app, 0x6E).map(w => w.data[2]), [3]);
+    assert(wrote(app, 0xD074).length >= 1, 'wheel still via BDC');
+    assert.equal(wrote(app, 0xE432).length + wrote(app, 0xE430).length, 0, 'no BDC seat write');
+    const screen = app.screen().join('\n');
+    assert.match(screen, /Driver seat: SMFA ACK/);
+    assert.match(screen, /Passenger seat: SMBF ACK/);
+    await app.tick(150000);
+    assert.deepEqual(seatWrites(app, 0x6D).map(w => w.data[2]), [3, 3, 0], 'renewed once, OFF after 2 min');
+});
+
+test('issue #28: an unverified BDC variant names the reason on screen and in the log', async t => {
+    withTimers(t);
+    const car = Object.assign(renewableSeats(), G30_IDS, { '40:f150': pos(0xF150, 0x0F, 0x19, 0xC0) });
+    const app = boot(t, car, Object.assign({}, smfaSettings, { wheelAuto: false, seatPassenger: false }));
+    await app.drive(93);
+    await app.tick(25000);
+    assert.equal(app.writes().length, 0);
+    assert(app.kinds('SKIP').some(e => /experimental SMFA control blocked: BDC variant BDC not verified/.test(e.message)));
+    assert.match(app.screen().join("\n"), /Skipped: SMFA: BDC variant BDC not verified/);
+});
+
+test('issue #28: window heating is skipped on an IHKA_G11 (G30) without any button press', async t => {
+    withTimers(t);
+    let routines = 0;
+    const car = Object.assign(renewableSeats(), G30_IDS, { routine() { routines++; return null; },
+        '78:d8db': pos(0xD8DB, ...new Array(28).fill(0)) });
+    const app = boot(t, car, { wheelAuto: false, seatDriver: false, seatPassenger: false,
+        rearWindowAuto: true, rearWindowMins: 6, frontWindowAuto: true, frontWindowMins: 3 });
+    await app.drive(93);
+    await app.tick(60000);
+    assert.equal(routines, 0);
+    assert(app.kinds('WINDOW SKIP').some(e => /IHKA IHKA_G11 \(0F21B0\) is not IHKA_G05/.test(e.message)));
+    assert.match(app.screen().join('\n'), /Rear window[\s\S]*IHKA IHKA_G11 not verified/);
+});

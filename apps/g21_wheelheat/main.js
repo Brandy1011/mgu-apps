@@ -79,6 +79,7 @@ mgu.run({
         const stopAttempts = new Map();
         const alreadyOnSeen = new Map();
         const windows = new W.WindowHeat({
+            readIdentity: () => ctl.readIhkaIdentity(),
             readStatus: () => ctl.readIhkaStatus(),
             press: key => ctl.pressIhkaKey(key),
             record: (kind, message) => record(kind, message),
@@ -1186,11 +1187,17 @@ mgu.run({
             // configured -> skipped (route) -> pending -> ECU ACK. An ACK is not
             // proof of physical heating.
             const blocked = key => !viaSeatModule(c, key) && !E.allows(ecuProfile, key);
+            // With the experimental seat-module switch on, say which condition is missing.
+            const skipLabel = key => {
+                const module = E.SEAT_MODULES[key];
+                const why = module && c[module.enableSetting] ? E.seatModuleBlocker(ecuProfile, c, key) : null;
+                return why ? module.id + ': ' + why : E.routeLabel(ecuProfile, key);
+            };
             const planText = (key, on, value) => {
                 if (!on) return 'Off';
                 if (!blocked(key)) return value;
                 return key !== 'wheel' && seatRoutePending(c, key) ?
-                    'Waiting for control unit' : 'Skipped: ' + E.routeLabel(ecuProfile, key);
+                    'Waiting for control unit' : 'Skipped: ' + skipLabel(key);
             };
             const confirmText = (device, key, on) => {
                 if (!on) return 'Off';
@@ -1198,7 +1205,7 @@ mgu.run({
                 const a = auto.active.get(device);
                 if (a && a.pending && key !== 'wheel' && seatRoutePending(c, key))
                     return 'waiting for control unit';
-                if (blocked(key)) return 'skipped (' + E.routeLabel(ecuProfile, key) + ')';
+                if (blocked(key)) return 'skipped (' + skipLabel(key) + ')';
                 if (key === 'wheel' && acknowledged.has(device)) {
                     const entry = ctl.readbacks[B.DID_HEAT];
                     const fresh = wheelCheck && entry && entry.at > wheelCheck.sentAt && now - entry.at <= 30000;

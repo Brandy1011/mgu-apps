@@ -123,6 +123,21 @@ class SafeDiag {
             return await this.diag.physical(addr, 0x22, data, 1500, replyTo(0x22, data), { maxRetries: 0 });
         } finally { this.busy = false; }
     }
+    /** IHKA 22 F150 identification for the window heaters. Read-only. */
+    async readIhkaIdentity() {
+        if (!this.online) return { ok: false, error: 'TASU unavailable' };
+        if (this.busy) return { ok: false, error: 'diagnostic channel busy' };
+        this.busy = true;
+        const data = [W.DID_ID >> 8, W.DID_ID & 255];
+        try {
+            const u = await this.diag.physical(W.IHKA, 0x22, data, 2300, W.acceptRead(W.DID_ID),
+                { maxRetries: 0, callTimeoutMs: 2300, hardTimeoutMs: 3000 });
+            const index = u && u[0] === 0x62 ? W.indexOf(Array.from(u).slice(3)) : null;
+            if (index) return { ok: true, index, raw: bytes(u) };
+            return { ok: false, raw: u ? bytes(u) : 'Timeout', error: errorFor(u) };
+        } catch (e) { return { ok: false, raw: '', error: String(e.message || e) }; }
+        finally { this.busy = false; }
+    }
     /** IHKA 22 D8DB for the window heaters. Read-only; never verifies a BDC DID. */
     async readIhkaStatus() {
         if (!this.online) return { ok: false, error: 'TASU unavailable' };

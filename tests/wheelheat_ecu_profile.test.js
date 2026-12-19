@@ -339,3 +339,43 @@ test('one-shot parking test can be armed at runtime and applies to one ignition 
     c.observe(10, t0 + 10 * M);
     assert.equal(c.canStart(), false, 'next short stop is blocked again');
 });
+
+// --- issue #28: G30 (2019) with BDC_G11 and FAS_G11/BFS_G11 comfort seats ----
+const G30 = Object.assign({}, G05, {
+    '40:f150': pos(0xF150, 0x0F, 0x20, 0x50),   // BDC_G11
+    '78:f150': pos(0xF150, 0x0F, 0x21, 0xB0),   // IHKA_G11
+    '40:e432': nrc(0x31), '40:e430': nrc(0x31), '40:e434': nrc(0x31),
+});
+const seatCfg = { smfaDriverAuto: true, smbfPassengerAuto: true, seatLevel: 3 };
+
+test('issue #28: BDC_G11 with seat modules allows opt-in seat-module heating (NRC 31 or 22)', async () => {
+    for (const code of [0x31, 0x22]) {
+        const p = await E.detect(car(Object.assign({}, G30, { '40:e432': nrc(code), '40:e430': nrc(code) })).probe, { now: 1000 });
+        assert.equal(p.ecus.BDC.sgbd, 'BDC_G11');
+        assert.deepEqual(routesOf(p), ['bdc', 'seat-module', 'seat-module']);
+        for (const side of ['driver', 'passenger']) {
+            assert.equal(E.seatModuleBlocker(p, seatCfg, side), null, side + ' NRC ' + code.toString(16));
+            assert.equal(E.allowsSeatModule(p, seatCfg, side), true);
+        }
+    }
+});
+
+test('issue #28: every blocked seat-module condition is named', async () => {
+    const blocker = async (replies, cfg, side = 'driver') =>
+        E.seatModuleBlocker(await E.detect(car(Object.assign({}, G30, replies)).probe, { now: 1000 }),
+            Object.assign({}, seatCfg, cfg), side);
+    assert.equal(await blocker({}, { smfaDriverAuto: false }), 'experimental SMFA switch off');
+    assert.equal(await blocker({}, { seatLevel: 0 }), 'seat level must be 1-3');
+    assert.equal(await blocker({ '40:f150': pos(0xF150, 0x0F, 0x19, 0xC0) }, {}), 'BDC variant BDC not verified');
+    assert.equal(await blocker({ '6d:d701': D701(1) }, {}), 'SMFA heating 1-circuit, needs 2-circuit');
+    assert.equal(await blocker({ '6e:f150': pos(0xF150, 0x0F, 0x2C, 0xB0) }, {}, 'passenger'), 'SMBF BFS_I20 not supported');
+    assert.equal(await blocker({ '40:e432': undefined }, {}), 'BDC E432 no reply, needs NRC 22/31');
+    assert.equal(await blocker({ '40:e432': pos(0xE432, 0, 0, 20, 20, 0, 0, 0, 0, 0) }, {}), 'route conflict');
+    assert.equal(E.seatModuleBlocker(null, seatCfg, 'driver'), 'control units not detected');
+    // The SKIP line carries the reason when the experimental switch is on.
+    const p = await E.detect(car(Object.assign({}, G30, { '40:f150': pos(0xF150, 0x0F, 0x19, 0xC0) })).probe, { now: 1000 });
+    const cfg = Object.assign({ seatDriver: true, seatPassenger: true }, seatCfg);
+    const notes = E.applyRoutes(cfg, p);
+    assert.match(notes[0], /^Driver seat: seat-module - .*; experimental SMFA control blocked: BDC variant BDC not verified$/);
+    assert.equal(cfg.seatDriver, false);
+});

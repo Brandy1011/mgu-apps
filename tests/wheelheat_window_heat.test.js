@@ -14,8 +14,14 @@ function car(opts = {}) {
     const state = { rear: 0, front: 0, ...opts.initial };
     const keys = { 0x02: 'rear', 0x1A: 'front' };
     const io = {
-        presses: [], events: [], readFails: 0,
+        presses: [], events: [], readFails: 0, idReads: 0, busyReads: 0,
+        async readIdentity() {
+            io.idReads++;
+            if (opts.identity === null) return { ok: false, error: 'No ECU response (timeout)', raw: 'Timeout' };
+            return { ok: true, index: opts.identity || '0F2830', raw: '62 F1 50 ' + (opts.identity || '0F2830') };
+        },
         async readStatus() {
+            if (io.busyReads > 0) { io.busyReads--; return { ok: false, error: 'diagnostic channel busy' }; }
             if (io.readFails > 0) { io.readFails--; return { ok: false, error: 'No ECU response (timeout)', raw: 'Timeout' }; }
             return { ok: true, status: { ...state }, raw: 'rear=' + state.rear + ' front=' + state.front };
         },
@@ -147,4 +153,42 @@ test('above the temperature limit or outside the start window nothing happens', 
     const late = car();
     await run(t, late, { seconds: 60, startAllowed: () => false });
     assert.equal(late.presses.length, 0);
+});
+
+test('only IHKA_G05 is used: IHKA_G11 (G30) and unknown variants are skipped without a press', async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: T0 });
+    for (const [index, name] of [['0F21B0', 'IHKA_G11'], ['0F2838', 'IHKA_G09'], ['0F9999', 'unknown variant']]) {
+        const io = car({ identity: index });
+        const wh = await run(t, io, { seconds: 90 });
+        assert.equal(io.presses.length, 0, index);
+        assert.equal(io.idReads, 1, 'identity read once per drive');
+        assert.equal(wh.channels.rear.note, 'IHKA ' + name + ' not verified');
+        assert.equal(wh.channels.front.note, 'IHKA ' + name + ' not verified');
+        assert.equal(io.events.filter(e => /^WINDOW SKIP IHKA/.test(e)).length, 1);
+    }
+});
+
+test('unreadable IHKA identity: no press', async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: T0 });
+    const io = car({ identity: null });
+    const wh = await run(t, io, { seconds: 90 });
+    assert.equal(io.presses.length, 0);
+    assert.equal(io.idReads, 3);
+    assert.equal(wh.channels.rear.note, 'IHKA identity unreadable');
+});
+
+test('a busy diagnostic channel is retried and does not count as a failed read', async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: T0 });
+    const io = car();
+    io.busyReads = 4;
+    await run(t, io, { seconds: 60, cfg: { ...CFG, frontWindowAuto: false } });
+    assert.equal(io.state.rear, 1);
+    assert.deepEqual(io.presses, [0x02]);
+});
+
+test('identity index decoding', () => {
+    assert.equal(W.indexOf([0x0F, 0x28, 0x30, 0x01]), '0F2830');
+    assert.equal(W.indexOf([0x0F]), null);
+    assert.equal(W.acceptRead(0xF150)([0x62, 0xF1, 0x50, 0x0F]), true);
+    assert.equal(W.acceptRead(0xF150)([0x62, 0xD8, 0xDB, 0]), false);
 });

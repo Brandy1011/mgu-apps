@@ -19,7 +19,8 @@ const { decodeSeatReadback } = require('./logic');
  *   A module that answered directly stays "present" for this BDC identity.
  * - BDC seat heating requires a readable BDC seat DID and a confirmed
  *   absent seat module. Conflicting or unresolved routes stay out of the plan.
- * - Opt-in seat-module control requires the configuration reported in issue #2.
+ * - Opt-in seat-module control requires the configuration reported in issue #2
+ *   (BDC_G05) or issue #28 (BDC_G11, G30); see seatModuleBlocker().
  *   Detection never grants a write. SafeDiag checks the target live.
  *
  * Identification uses the standard BMW DID 0xF150 (three-byte SGBD index),
@@ -448,17 +449,42 @@ function allows(profile, device) {
     return !!r && r.allowsAuto === true && r.route === 'bdc';
 }
 
+// Body controllers seen with FAS_G11/BFS_G11 seat modules: BDC_G05 (G05/G21,
+// issue #2) and BDC_G11 (G30, issue #28). The heating command goes to the seat
+// module, not to the BDC. The BDC only has to show that it is not the seat
+// heating path for this seat: NRC 22 (conditions not correct, BDC_G05) or
+// NRC 31 (DID not supported). A positive BDC reply is a conflict, and a
+// missing reply is no evidence.
+const SEAT_MODULE_BDCS = new Set(['BDC_G05', 'BDC_G11']);
+const BDC_NOT_SEAT_PATH = new Set([0x22, 0x31]);
+
+/** First reason why opt-in seat-module heating may not run for this seat,
+ * or null if it may. Short text for the Comfort tab and the SKIP log line. */
+function seatModuleBlocker(profile, cfg, side) {
+    const module = SEAT_MODULES[side];
+    if (!module) return 'unknown seat';
+    if (!cfg || cfg[module.enableSetting] !== true) return 'experimental ' + module.id + ' switch off';
+    if (!isModuleHeatLevel(cfg.seatLevel)) return 'seat level must be 1-3';
+    if (!profile || !profile.ecus) return 'control units not detected';
+    const bdc = profile.ecus.BDC, ecu = profile.ecus[module.id];
+    if (!bdc || !SEAT_MODULE_BDCS.has(bdc.sgbd))
+        return 'BDC variant ' + (bdc && (bdc.sgbd || bdc.index) || 'unknown') + ' not verified';
+    if (!ecu || ecu.presence !== 'present' || ecu.addr !== module.addr) return module.id + ' not detected';
+    if (ecu.index !== module.index)
+        return module.id + ' ' + (ecu.sgbd || ecu.index || 'unknown') + ' not supported';
+    if (ecu.seatHeatingCoded !== '2-circuit')
+        return module.id + ' heating ' + (ecu.seatHeatingCoded || 'coding unknown') + ', needs 2-circuit';
+    const r = profile.routes && profile.routes[side];
+    if (!r || r.route !== 'seat-module') return 'route ' + (r ? r.route : 'unknown');
+    const read = profile.reads && profile.reads[side];
+    if (!read || read.state !== 'nrc' || !BDC_NOT_SEAT_PATH.has(read.nrc))
+        return 'BDC ' + hex(DID[side], 4) + ' ' + describe(read) + ', needs NRC 22/31';
+    return null;
+}
+
 /** Eligibility for this seat's control-unit layout and opt-in setting. */
 function allowsSeatModule(profile, cfg, side) {
-    const module = SEAT_MODULES[side];
-    if (!profile || !module || cfg[module.enableSetting] !== true || !isModuleHeatLevel(cfg.seatLevel))
-        return false;
-    const ecu = profile.ecus[module.id], bdc = profile.ecus.BDC;
-    const read = profile.reads && profile.reads[side];
-    return !!bdc && bdc.sgbd === 'BDC_G05' && !!ecu &&
-        ecu.presence === 'present' && ecu.index === module.index && ecu.addr === module.addr &&
-        ecu.seatHeatingCoded === '2-circuit' && profile.routes[side].route === 'seat-module' &&
-        !!read && read.state === 'nrc' && read.nrc === 0x22;
+    return seatModuleBlocker(profile, cfg, side) === null;
 }
 
 /** Remove channels that may not be automated. Returns notes. */
@@ -471,7 +497,10 @@ function applyRoutes(cfg, profile) {
             (cfg.pendingSeatRoutes && cfg.pendingSeatRoutes[key])) continue;
         cfg[setting] = false;
         const r = profile && profile.routes[key];
-        skipped.push(CHANNELS[key].label + ': ' + (r ? r.route + ' - ' + r.reason : 'control units not detected yet'));
+        const module = SEAT_MODULES[key];
+        const blocked = module && cfg[module.enableSetting] === true ? '; experimental ' + module.id +
+            ' control blocked: ' + (seatModuleBlocker(profile, cfg, key) || 'control units not verified this drive') : '';
+        skipped.push(CHANNELS[key].label + ': ' + (r ? r.route + ' - ' + r.reason : 'control units not detected yet') + blocked);
     }
     return skipped;
 }
@@ -515,4 +544,4 @@ module.exports = { SCHEMA, PROFILE_KEY, ID_DID, DID, MODULE_DID, D714_LENGTH, SE
     IHKA_DID, SGBD, CANDIDATES, CHANNELS, DEVICE_KEY,
     ABSENT_GAP_MS, ABSENT_RUNS, sgbdName, codedSeatHeating, decodeModuleSeat, decodeIhkaSeats,
     readSeatSources, compareSources, measurementLine, classify, detect, build, load, serialize,
-    reuseDecision, allows, allowsSeatModule, applyRoutes, readsBdcSeat, routeLabel, summary };
+    reuseDecision, allows, allowsSeatModule, seatModuleBlocker, SEAT_MODULE_BDCS, applyRoutes, readsBdcSeat, routeLabel, summary };

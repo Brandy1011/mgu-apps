@@ -78,8 +78,10 @@ to exactly one ignition.
 For the driver, enable **Driver seat heating** and **Experimental SMFA driver heating**.
 For the passenger, enable **Passenger seat heating** and **Experimental SMBF passenger heating**.
 Both experimental switches default to off. Select the desired **Seat heating level** (1–3) and
-duration. Each seat requires a verified BDC_G05 profile with NRC 0x22 for its BDC seat path and
-the matching module (`FAS_G11` for the driver or `BFS_G11` for the passenger) with 2-circuit heating coded.
+duration. Each seat requires a verified BDC_G05 or BDC_G11 profile (BDC_G11 since 0.6.2, G30, issue #28;
+not yet tested on that car) whose BDC seat path answers NRC 0x22 or 0x31, and the matching module
+(`FAS_G11` for the driver or `BFS_G11` for the passenger) with 2-circuit heating coded. If a condition is
+missing, the Comfort tab and the `SKIP` log line name it, for example `SMFA: BDC variant … not verified`.
 
 The first request requires a fresh, valid OFF reading. The app renews the same acknowledged level
 about once per minute when the remaining duration needs it. Every renewal and OFF checks the module's
@@ -120,6 +122,9 @@ How it works (IHKA_G05.prg, address `0x78`):
   once more to switch off. The vehicle may also switch the heaters off by itself earlier.
 - If the press reply reports the windscreen button as *not installed*, the windscreen is
   skipped for that drive.
+- Only IHKA_G05 (index `0F2830`) is used: the app reads `22 F150` once per drive before the
+  first press. Other variants (IHKA_G09, IHKA_G11 in the G30, unknown) are skipped, because
+  their status bytes and button codes are not verified (0.6.2).
 
 Log entries start with `WINDOW` (`WINDOW PRESS`, `WINDOW ON`, `WINDOW OFF`, `WINDOW SKIP`, ...)
 and carry the raw IHKA replies. Not yet tested on the car: whether the IHKA accepts the
