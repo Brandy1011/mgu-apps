@@ -2,7 +2,7 @@
   "id": "cluster_lyrics",
   "title": "仪表歌词",
   "description": "在仪表地图窗口底部显示当前播放歌曲的同步歌词（QQ 音乐优先，网易云其次，酷狗、Bini 兜底），播放信息来自车机/CarPlay。",
-  "version": "0.1.601",
+  "version": "0.1.602",
   "mguInternet": true,
   "vendor": "custom",
   "loggingId": "OCL1",

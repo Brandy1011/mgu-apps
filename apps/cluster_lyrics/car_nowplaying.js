@@ -4,7 +4,9 @@
  * not care where the track came from. Read-only signal subscription via
  * nowplaying.js (route proven by aref_carlyrics). No Spotify account,
  * no Premium, no token import: whatever CarPlay plays is what shows. */
+const fs = require('fs');
 const { NowPlaying } = require('./nowplaying.js');
+const SHARED = '/tmp/mgu-nowplaying.json';
 
 const IFACES = [
     { iface: 'de.bmw.infotainment.a4a.carplay.CarPlayManager', instances: ['CarPlayManagerInst1'] },
@@ -31,6 +33,20 @@ class CarNowPlaying {
     signOut() { return { ok: true, message: '车机播放源：无需退出登录。' }; }
     importFromUsb() { return { ok: false, message: '不用导入：歌曲信息来自车机。' }; }
     nowPlaying() {
+        // Car Spotify lossless player shares its exact track/progress here;
+        // it wins over media signals (OapGenericMedia has no metadata there).
+        try {
+            const sh = JSON.parse(fs.readFileSync(SHARED, 'utf8'));
+            if (sh && sh.title && Date.now() - (sh.at || 0) < 5000) {
+                return Promise.resolve({
+                    kind: 'track', id: 'shared:' + (sh.id || sh.title + '|' + sh.artist),
+                    title: sh.title, artist: sh.artist || '',
+                    artists: sh.artist ? [sh.artist] : [], album: sh.album || '',
+                    durationMs: sh.durationMs || 0, progressMs: sh.progressMs || 0,
+                    playing: !!sh.playing, at: sh.at,
+                });
+            }
+        } catch (_) {}
         const t = this.np.track();
         if (!t || !t.title) return Promise.resolve({ kind: 'none', reason: 'no car media' });
         const id = 'car:' + t.title + '|' + (t.artist || '') + '|' + (t.duration || 0);
