@@ -1,0 +1,312 @@
+'use strict';
+/*
+ * Kugou / Kuwo / Migu true-FLAC search + download-link resolution.
+ * Ported from the Vitrine multi-source chain (SLMultiSources), which was
+ * verified on the phone: Kugou anonymous device registration (RSA+AES+MD5),
+ * Kuwo plain GET with VIP-placeholder rejection, Migu PQ link -> FLAC path
+ * derivation. Every download still has to pass verifyFlac() on its bytes:
+ * MP3, encrypted containers (.kgm/.mflac) and preview clips are rejected.
+ */
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+
+const esc = s => encodeURIComponent(String(s)).replace(/[!''()*]/g,
+    c => '%' + c.charCodeAt(0).toString(16).toUpperCase());
+const qs = p => Object.keys(p).sort().map(k => esc(k) + '=' + esc(p[k] === undefined ? '' : p[k])).join('&');
+const md5hex = s => crypto.createHash('md5').update(s, 'utf8').digest('hex');
+const str = v => (v === undefined || v === null ? '' : String(v));
+const num = v => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
+const arr = v => (Array.isArray(v) ? v : []);
+const obj = v => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
+
+/* ---------------- matching ---------------- */
+const VERSION_WORDS = ['live', 'remix', 'dj', 'cover', '伴奏', '现场', '翻唱', '纯音乐', 'karaoke'];
+function matchKey(s) {
+    return String(s || '').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
+}
+function sameArtist(a, b) {
+    const ka = matchKey(a), kb = matchKey(b);
+    if (!ka || !kb) return true;
+    if (ka.indexOf(kb) >= 0 || kb.indexOf(ka) >= 0) return true;
+    // "JJ Lin" vs "林俊杰": different scripts, cannot compare - title+duration decide
+    const latin = s => /^[\x20-\x7e]+$/.test(String(s || ''));
+    return latin(a) !== latin(b) && !/[a-z]/i.test(latin(a) ? b : a);
+}
+function fits(cand, title, artist, duration) {
+    const ct = String(cand.title || '').toLowerCase(), tt = String(title || '').toLowerCase();
+    for (const w of VERSION_WORDS) if (ct.indexOf(w) >= 0 && tt.indexOf(w) < 0) return false;
+    const kct = matchKey(cand.title), ktt = matchKey(title);
+    if (!ktt || kct.indexOf(ktt) < 0) return false;
+    if (artist && cand.artist && !sameArtist(cand.artist, artist)) return false;
+    if (duration > 0 && cand.duration > 0 && Math.abs(cand.duration - duration) > 8) return false;
+    return true;
+}
+
+/* ---------------- true-FLAC verification ---------------- */
+function verifyFlacHead(head, size, duration) {
+    if (!head || head.length < 42 || size < 1000000) return null;
+    if (head.toString('ascii', 0, 4) !== 'fLaC') return null;
+    const b = head;
+    const rate = (b[18] << 12) | (b[19] << 4) | (b[20] >> 4);
+    const bits = (((b[20] & 1) << 4) | (b[21] >> 4)) + 1;
+    const samples = (b[21] & 0x0f) * 4294967296 + b[22] * 16777216 + b[23] * 65536 + b[24] * 256 + b[25];
+    if (rate < 8000 || rate > 384000 || bits < 16) return null;
+    if (duration > 0 && samples > 0 && Math.abs(samples / rate - duration) > 4) return null;
+    return { bits, rate, seconds: samples > 0 ? samples / rate : 0 };
+}
+function verifyFlacFile(file, duration) {
+    let fd;
+    try {
+        const st = fs.statSync(file);
+        fd = fs.openSync(file, 'r');
+        const head = Buffer.alloc(64);
+        const n = fs.readSync(fd, head, 0, 64, 0);
+        return verifyFlacHead(head.slice(0, n), st.size, duration);
+    } catch (_) { return null; } finally { if (fd !== undefined) try { fs.closeSync(fd); } catch (_) {} }
+}
+
+/* ---------------- Kugou ---------------- */
+const KG_SECRET = 'LnT6xpN3khm36zse0QzvmgTZ3waWdRSA';
+const KG_RSA_PUB = '-----BEGIN PUBLIC KEY-----\n' +
+    'MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDECi0Np2UR87scwrvTr72L6oO01rBbbBPriSDFPxr3Z5syug0O24QyQO8bg27+0+4kBzTBTBOZ/WWU0WryL1JSXRTXLgFVxtzIY41Pe7lPOgsfTCn5kZcvKhYKJesKnnJDNr5/abvTGf+rHG3YRwsCHcQ08/q6ifSioBszvb3QiwIDAQAB\n' +
+    '-----END PUBLIC KEY-----';
+function kgSign(params, data) {
+    const joined = Object.keys(params).sort().map(k => k + '=' + params[k]).join('');
+    return md5hex(KG_SECRET + joined + (data || '') + KG_SECRET);
+}
+class Kugou {
+    constructor(uplink, dataDir, log) {
+        this.up = uplink; this.log = log || console;
+        this.idFile = path.join(dataDir, 'kugou-id.json');
+        this.id = null;
+        try { this.id = JSON.parse(fs.readFileSync(this.idFile, 'utf8')); } catch (_) {}
+        if (!this.id || !this.id.guid) {
+            this.id = { guid: crypto.randomUUID ? crypto.randomUUID() :
+                'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
+                    const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);
+                }), dfid: '' };
+            this.saveId();
+        }
+        this.mid = BigInt('0x' + md5hex(this.id.guid)).toString();
+    }
+    saveId() { try { fs.writeFileSync(this.idFile, JSON.stringify(this.id)); } catch (_) {} }
+    headers(dfid, time, extra) {
+        return Object.assign({
+            'User-Agent': 'Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi',
+            dfid: dfid, mid: this.mid, clienttime: String(time),
+            'kg-rc': '1', 'kg-thash': '5d816a0', 'kg-rec': '1',
+            'kg-rf': 'B9EDA08A64250DEFFBCADDEE00F8F25F',
+        }, extra || {});
+    }
+    async search(keyword) {
+        const url = 'http://mobilecdn.kugou.com/api/v3/search/song?' + qs({
+            format: 'json', keyword, page: 1, pagesize: 30, showtype: 1 });
+        const root = obj(await this.up.json(url));
+        const info = arr(obj(root.data).info);
+        const pool = [];
+        for (const item of info) {
+            pool.push(item);
+            for (const g of arr(obj(item).group)) pool.push(g);
+        }
+        return pool.map(it => {
+            const o = obj(it);
+            return { source: '酷狗', title: str(o.songname), artist: str(o.singername),
+                duration: num(o.duration), hash: str(o.hash).toLowerCase(),
+                sqhash: str(o.sqhash), sqsize: num(o.sqfilesize), pay: num(o.pay_type_sq),
+                albumId: str(o.album_id) || '0', albumAudioId: str(o.album_audio_id) || '0' };
+        }).filter(c => c.title && c.hash && c.sqhash && c.sqsize >= 1000000)
+            .sort((a, b) => a.pay - b.pay);
+    }
+    async register() {
+        if (this.id.dfid && this.id.dfid.length > 1) return this.id.dfid;
+        const aesKey = crypto.randomBytes(3).toString('hex'); // 6 hex chars
+        const keyHash = md5hex(aesKey);
+        const encKey = Buffer.from(keyHash.slice(0, 16), 'ascii');
+        const encIv = Buffer.from(keyHash.slice(16, 32), 'ascii');
+        const device = JSON.stringify({ availableRamSize: 4983533568, availableRomSize: 48114719,
+            availableSDSize: 48114717, basebandVer: '', batteryLevel: 100, batteryStatus: 3,
+            brand: 'Redmi', buildSerial: 'unknown', device: 'marble', imei: this.id.guid,
+            imsi: '', manufacturer: 'Xiaomi', uuid: this.id.guid });
+        const cipher = crypto.createCipheriv('aes-128-cbc', encKey, encIv);
+        const body = Buffer.concat([cipher.update(device, 'utf8'), cipher.final()]).toString('base64');
+        const p = crypto.publicEncrypt({ key: KG_RSA_PUB, padding: crypto.constants.RSA_PKCS1_PADDING },
+            Buffer.from(JSON.stringify({ aes: aesKey, uid: 0, token: '' }), 'utf8')).toString('hex');
+        const time = Math.floor(Date.now() / 1000);
+        const params = { dfid: '-', mid: this.mid, uuid: '-', appid: '3116', clientver: '11440',
+            clienttime: String(time), part: '1', platid: '1', p };
+        params.signature = kgSign(params, body);
+        const r = await this.up.request('https://userservice.kugou.com/risk/v2/r_register_dev?' + qs(params),
+            { method: 'POST', headers: this.headers('-', time), body, maxBody: 1024 * 1024 });
+        let text = r.body.toString('utf8');
+        if (text[0] !== '{') {
+            const decipher = crypto.createDecipheriv('aes-128-cbc', encKey, encIv);
+            decipher.setAutoPadding(false);
+            let plain = Buffer.concat([decipher.update(Buffer.from(text, 'base64')), decipher.final()]);
+            const pad = plain[plain.length - 1];
+            if (pad > 0 && pad <= 16) plain = plain.slice(0, plain.length - pad);
+            text = plain.toString('utf8');
+        }
+        const dfid = str(obj(obj(JSON.parse(text)).data).dfid);
+        if (!dfid) throw new Error('酷狗注册失败');
+        this.id.dfid = dfid; this.saveId();
+        return dfid;
+    }
+    async links(cand) {
+        const dfid = await this.register();
+        const time = Math.floor(Date.now() / 1000);
+        const params = { dfid, mid: this.mid, uuid: '-', appid: '3116', clientver: '11440',
+            clienttime: String(time), album_id: cand.albumId, area_code: '1', hash: cand.hash,
+            ssa_flag: 'is_fromtrack', version: '11436', page_id: '967177915', quality: 'flac',
+            album_audio_id: cand.albumAudioId, behavior: 'play', pid: '411', cmd: '26',
+            pidversion: '3001', IsFreePart: '0', ppage_id: '356753938,823673182,967485191',
+            cdnBackup: '1', kcard: '0', module: '',
+            key: md5hex(cand.hash + '185672dd44712f60bb1736df5a377e82' + '3116' + this.mid + '0') };
+        params.signature = kgSign(params, '');
+        const root = obj(await this.up.json('https://gateway.kugou.com/v5/url?' + qs(params),
+            { headers: this.headers(dfid, time, { 'x-router': 'trackercdn.kugou.com' }) }));
+        if (num(root.status) !== 1 || str(root.extName).toLowerCase() !== 'flac') return [];
+        return arr(root.url).map(str).filter(Boolean);
+    }
+}
+
+/* ---------------- Kuwo ---------------- */
+class Kuwo {
+    constructor(uplink) { this.up = uplink; }
+    async search(keyword) {
+        const url = 'https://search.kuwo.cn/r.s?' + qs({ client: 'kt', all: keyword, pn: 0, rn: 30,
+            uid: '221260053', ver: 'kwplayer_ar_99.99.99.99', vipver: 1, ft: 'music', cluster: 0,
+            strategy: 2012, encoding: 'utf8', rformat: 'json', vermerge: 1, mobi: 1,
+            issubtitle: 1, show_copyright_off: 1, newver: 1 });
+        const root = obj(await this.up.json(url));
+        return arr(root.abslist).map(it => {
+            const o = obj(it);
+            const rid = str(o.DC_TARGETID) || str(o.MUSICRID).replace(/^MUSIC_/, '');
+            return { source: '酷我', title: str(o.NAME) || str(o.SONGNAME),
+                artist: str(o.ARTIST).replace(/\\u0026/g, '&'), duration: num(o.DURATION),
+                rid, minfo: str(o.MINFO) || str(o.N_MINFO) };
+        }).filter(c => c.title && c.rid && c.minfo.indexOf('format:flac') >= 0);
+    }
+    async links(cand) {
+        const user = 'C_APK_guanwang_' + Date.now() + '000000' + Math.floor(Math.random() * 1000000);
+        const out = [];
+        for (const br of ['2000kflac', '4000kflac']) {
+            const url = 'https://changenotice.kuwo.cn/mobi.s?' + qs({ f: 'web',
+                source: 'kwplayer_ar_9.2.2.1', from: 'PC', type: 'convert_url_with_sign',
+                surl: 1, br, rid: cand.rid, user });
+            const data = obj(obj(await this.up.json(url)).data);
+            // VIP songs silently degrade to a placeholder MP3: reject it here,
+            // verifyFlac would reject the bytes anyway.
+            if (str(data.format).toLowerCase() !== 'flac') continue;
+            if (num(data.bitrate) < 1000) continue;
+            if (data.rid !== undefined && str(data.rid) !== cand.rid) continue;
+            if (cand.duration > 0 && num(data.duration) > 0 &&
+                Math.abs(num(data.duration) - cand.duration) > 2) continue;
+            const link = str(data.surl) || str(data.url);
+            if (link && link !== 'None') out.push(link);
+        }
+        return out;
+    }
+}
+
+/* ---------------- Migu ---------------- */
+const MIGU_HEADERS = { appid: 'h5', channel: '014X031', subchannel: '014X031',
+    platform: 'H5', ua: 'Android_migu', version: '6.8.8', referer: 'https://music.migu.cn/' };
+class Migu {
+    constructor(uplink) { this.up = uplink; }
+    async search(keyword) {
+        const url = 'https://app.u.nf.migu.cn/pc/resource/song/item/search/v1.0?' +
+            qs({ text: keyword, pageNo: 1, pageSize: 20 });
+        const root = await this.up.json(url, { headers: MIGU_HEADERS });
+        return arr(root).map(it => {
+            const o = obj(it);
+            const formats = arr(o.audioFormats).map(f => str(obj(f).formatType));
+            const singers = arr(o.singerList).map(s => str(obj(s).name)).filter(Boolean);
+            return { source: '咪咕', title: str(o.songName),
+                artist: singers.join('、') || str(o.songName), duration: num(o.duration),
+                resourceType: str(o.resourceType) || '2', copyrightId: str(o.copyrightId),
+                contentId: str(o.contentId), lossless: formats.indexOf('SQ') >= 0 || formats.indexOf('ZQ24') >= 0 };
+        }).filter(c => c.title && c.lossless && c.contentId);
+    }
+    async links(cand) {
+        const url = 'https://app.c.nf.migu.cn/MIGUM3.0/strategy/pc/listen/v1.0?' + qs({
+            resourceType: cand.resourceType, copyrightId: cand.copyrightId,
+            contentId: cand.contentId, toneFlag: 'PQ' });
+        const data = obj(obj(await this.up.json(url, { headers: MIGU_HEADERS })).data);
+        const link = str(data.url);
+        const m = /\/MP3_128_16_Stero\/([^/?]+)\.mp3/.exec(link);
+        if (!m) return [];
+        let base = link.slice(0, m.index)
+            .replace('/标清高清', '')
+            .replace('/%E6%A0%87%E6%B8%85%E9%AB%98%E6%B8%85', '');
+        const dir = encodeURIComponent('歌曲下载');
+        return [base + '/' + dir + '/flac_24bit/' + m[1] + '.flac',
+                base + '/' + dir + '/flac/' + m[1] + '.flac'];
+    }
+}
+
+/* ---------------- chain ---------------- */
+class Sources {
+    constructor(uplink, dataDir, log) {
+        this.up = uplink; this.log = log || console;
+        this.kugou = new Kugou(uplink, dataDir, log);
+        this.kuwo = new Kuwo(uplink);
+        this.migu = new Migu(uplink);
+        this.byName = { '酷狗': this.kugou, '酷我': this.kuwo, '咪咕': this.migu };
+    }
+    /** Search all three; merged, de-duplicated by title+artist+duration. */
+    async search(keyword) {
+        const names = ['酷狗', '酷我', '咪咕'];
+        const settled = await Promise.all(names.map(async name => {
+            try { return await this.byName[name].search(keyword); }
+            catch (e) { this.log.warn('[lossless] ' + name + ' search: ' + (e.message || e)); return []; }
+        }));
+        const seen = new Map(), out = [];
+        settled.forEach(list => list.forEach(c => {
+            const key = matchKey(c.title) + '|' + matchKey(c.artist) + '|' + Math.round(c.duration / 4);
+            if (seen.has(key)) { seen.get(key).also.push(c); return; }
+            c.also = [];
+            seen.set(key, c); out.push(c);
+        }));
+        return out.slice(0, 40);
+    }
+    /**
+     * Download a candidate to destFile, trying its own source first, then the
+     * same song from the other sources. Only bytes passing verifyFlac count.
+     * onProgress(sourceName, got, total). Resolves { source, bits, rate, bytes }.
+     */
+    async download(cand, destFile, onProgress) {
+        const tries = [cand].concat(cand.also || []);
+        let lastError = '没有无损';
+        for (const c of tries) {
+            let links = [];
+            try { links = await this.byName[c.source].links(c); }
+            catch (e) { lastError = c.source + '：' + (e.message || e); continue; }
+            for (const link of links) {
+                const part = destFile + '.part';
+                try {
+                    const ws = fs.createWriteStream(part);
+                    const done = new Promise((resolve, reject) => {
+                        ws.on('finish', resolve); ws.on('error', reject);
+                    });
+                    const headers = c.source === '咪咕' ? MIGU_HEADERS : {};
+                    const r = await this.up.request(link, { headers, streamTo: ws,
+                        timeoutMs: 120000, maxBody: 300 * 1024 * 1024,
+                        onProgress: (got, total) => onProgress && onProgress(c.source, got, total) });
+                    ws.end(); await done;
+                    if (r.status < 200 || r.status >= 300) throw new Error('HTTP ' + r.status);
+                    const info = verifyFlacFile(part, c.duration || cand.duration);
+                    if (!info) throw new Error('不是真无损');
+                    fs.renameSync(part, destFile);
+                    return { source: c.source, bits: info.bits, rate: info.rate, bytes: r.bytes };
+                } catch (e) {
+                    lastError = c.source + '：' + (e.message || e);
+                    try { fs.unlinkSync(part); } catch (_) {}
+                }
+            }
+        }
+        throw new Error(lastError);
+    }
+}
+
+module.exports = { Sources, verifyFlacHead, verifyFlacFile, fits, matchKey, MIGU_HEADERS };

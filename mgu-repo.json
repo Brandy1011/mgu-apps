@@ -458,6 +458,41 @@
         "ID7"
       ],
       "uninstallable": true
+    },
+    {
+      "id": "online_lossless",
+      "kind": "app",
+      "title": "无损音乐",
+      "version": "0.1.101",
+      "path": "apps/online_lossless",
+      "icon": "icon.png",
+      "mguHmi": [
+        "ID7"
+      ],
+      "requires": {
+        "idrive7-renderd": "2.1.6",
+        "mgu-inputgate": "1.0.0",
+        "mgu-lossless-net": "0.1.101"
+      },
+      "build": {
+        "python": "tools/build_store_app.py",
+        "args": [
+          "{id}"
+        ],
+        "sdk": "oap-sdk",
+        "output": "dist/{id}@{version}.tgz"
+      }
+    },
+    {
+      "id": "mgu-lossless-net",
+      "kind": "tool",
+      "title": "无损音乐网络桥",
+      "version": "0.1.101",
+      "path": "native/lossless-net",
+      "mguHmi": [
+        "ID7"
+      ],
+      "uninstallable": true
     }
   ]
 }

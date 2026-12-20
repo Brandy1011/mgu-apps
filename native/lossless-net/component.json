@@ -1,0 +1,17 @@
+{
+  "id": "mgu-lossless-net",
+  "kind": "tool",
+  "version": "0.1.101",
+  "title": "无损音乐网络桥",
+  "description": "Scoped firewall access for Lossless Music phone search on wlan_bridge",
+  "mguHmi": ["ID7"],
+  "files": [
+    {"path": "mgu-lossless-net", "mode": "0755"},
+    {"path": "firewall.js", "mode": "0644"},
+    {"path": "server.js", "mode": "0644"}
+  ],
+  "units": [{"name": "mgu-lossless-net.service", "from": "mgu-lossless-net.service"}],
+  "enable": [{"unit": "mgu-lossless-net.service", "target": "multi-user.target"}],
+  "recmgr": ["mgu-lossless-net"],
+  "restart": ["mgu-lossless-net.service"]
+}
