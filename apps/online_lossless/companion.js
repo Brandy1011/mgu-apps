@@ -44,7 +44,11 @@ const PAGE = '<!doctype html><html lang="zh"><head><meta charset="utf-8">' +
 '.ctl{display:flex;gap:10px;margin:14px 0}.ctl button{flex:1;background:#333;color:#eee}</style></head><body>' +
 '<h2>无损音乐 · 搜歌</h2>' +
 '<input id="q" placeholder="歌名或歌手" enterkeyhint="search"> <button id="go">搜索</button>' +
-'<div class="ctl"><button data-c="prev">上一曲</button><button data-c="play">播放/暂停</button>' +
+'<h3>Spotify 网页版歌单</h3>'+
+'<p class=sub>先在手机浏览器登录 <a href="https://open.spotify.com" target="_blank" style="color:#1db954">open.spotify.com</a>，打开歌单点分享复制链接，粘贴到下面同步。歌单需公开或链接分享，账号密码不进车机。</p>'+
+'<input id="sp" placeholder="Spotify 歌单链接"> <button id="spsync">同步歌单</button>'+
+'<div class="ctl"><button id="spall">整单加入队列</button></div><div id="splist"></div>'+
+'<div id="fb"></div><div class="ctl"><button data-c="prev">上一曲</button><button data-c="play">播放/暂停</button>' +
 '<button data-c="next">下一曲</button></div><div id="now" class="sub"></div><div id="list"></div>' +
 '<script>var t=new URLSearchParams(location.search).get("t");' +
 'function api(p,b){return fetch(p+"?t="+t,{method:b?"POST":"GET",headers:{"Content-Type":"application/json"},' +
@@ -65,6 +69,15 @@ const PAGE = '<!doctype html><html lang="zh"><head><meta charset="utf-8">' +
 'document.querySelectorAll("[data-c]").forEach(function(b){b.onclick=function(){api("/control",{cmd:b.dataset.c}).then(now)}});' +
 'function now(){api("/now").then(function(d){document.getElementById("now").textContent=' +
 'd.now?("正在播放："+d.now.title+" · "+d.now.artist):""}).catch(function(){})}' +
+'function spshow(d){var h="<p class=sub>"+esc(d.name||"Spotify 歌单")+" · "+(d.tracks||[]).length+" 首，点一首用无损源播放</p>";'+
+'(d.tracks||[]).forEach(function(r,i){h+="<div class=row data-sp="+i+"><div>"+esc(r.title)+"</div><div class=sub>"+esc(r.artist)+" · "+clock(r.duration)+"</div></div>"});'+
+'document.getElementById("splist").innerHTML=h;'+
+'document.querySelectorAll("[data-sp]").forEach(function(el){el.onclick=function(){api("/spotify/play",{index:Number(el.dataset.sp)}).then(now)}})}'+
+'document.getElementById("spsync").onclick=function(){var v=document.getElementById("sp").value.trim();if(!v)return;'+
+'document.getElementById("splist").innerHTML="<p class=sub>同步中…</p>";'+
+'api("/spotify/sync",{url:v}).then(spshow).catch(function(){document.getElementById("splist").innerHTML="<p class=sub>同步失败，确认歌单已公开或链接分享</p>"})};'+
+'document.getElementById("spall").onclick=function(){api("/spotify/queue",{}).then(now)};'+
+'api("/spotify").then(function(d){if(d.tracks&&d.tracks.length)spshow(d)}).catch(function(){});'+
 'now();setInterval(now,5000);</script></body></html>';
 
 class Companion {
@@ -146,6 +159,20 @@ class Companion {
         });
         if (u.pathname === '/control' && req.method === 'POST') return this.json(req, res, body => {
             try { this.events.control(String(body.cmd || '')); } catch (e) { return reply(res, 400, { error: e.message }); }
+            return reply(res, 200, { ok: true });
+        });
+        if (u.pathname === '/spotify' && req.method === 'GET')
+            return reply(res, 200, this.events.spotify ? this.events.spotify() : { tracks: [] });
+        if (u.pathname === '/spotify/sync' && req.method === 'POST') return this.json(req, res, body => {
+            Promise.resolve(this.events.spotifySync(String(body.url || ''))).then(
+                d => reply(res, 200, d), e => reply(res, 500, { error: String(e.message || e) }));
+        });
+        if (u.pathname === '/spotify/play' && req.method === 'POST') return this.json(req, res, body => {
+            Promise.resolve(this.events.spotifyPlay(Number(body.index))).then(
+                () => reply(res, 200, { ok: true }), e => reply(res, 400, { error: String(e.message || e) }));
+        });
+        if (u.pathname === '/spotify/queue' && req.method === 'POST') return this.json(req, res, () => {
+            try { this.events.spotifyQueue(); } catch (e) { return reply(res, 400, { error: e.message }); }
             return reply(res, 200, { ok: true });
         });
         return reply(res, 404, { error: '不存在' });

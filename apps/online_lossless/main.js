@@ -15,7 +15,8 @@ const { setImage } = require('./kit/record');
 const font = require('./font');
 const qrcode = require('./qr_vendor');
 const { Uplink } = require('./uplink');
-const { Sources, matchKey } = require('./sources');
+const { Sources, matchKey, fits } = require('./sources');
+const { fetchPlaylist } = require('./spotify');
 const { Player } = require('./player');
 const { Companion } = require('./companion');
 
@@ -38,10 +39,11 @@ mgu.run({
         const player = new Player(ctx.signals, log);
 
         let page = 'LIST';            // LIST | PHONE
-        let mode = 'RESULTS';         // RESULTS | QUEUE | CACHE
+        let mode = 'RESULTS';         // RESULTS | QUEUE | CACHE | SPOTIFY
         let results = [], queue = [], currentIdx = -1;
         let notice = '', noticeUntil = 0, busy = '';
         let download = null;          // { title, source, got, total }
+        let fallback = null;          // Spotify track with no lossless: phone deep-link
         let listPage = 0;
         const say = text => { notice = text; noticeUntil = Date.now() + 8000; };
 
@@ -74,6 +76,28 @@ mgu.run({
             saveIndex();
         }
 
+        /* ---------- Spotify web playlist ---------- */
+        const spotifyFile = path.join(ctx.dataDir, 'spotify-playlist.json');
+        let spotify = { name: '', tracks: [] };
+        try { spotify = JSON.parse(fs.readFileSync(spotifyFile, 'utf8')) || spotify; } catch (_) {}
+        if (!Array.isArray(spotify.tracks)) spotify.tracks = [];
+        async function spotifySync(url) {
+            busy = '正在同步 Spotify 歌单…';
+            try {
+                spotify = await fetchPlaylist(uplink, url);
+                try { fs.writeFileSync(spotifyFile, JSON.stringify(spotify)); } catch (_) {}
+                mode = 'SPOTIFY'; listPage = 0; page = 'LIST';
+                say('已同步「' + spotify.name + '」' + spotify.tracks.length + ' 首');
+                return { name: spotify.name, tracks: spotify.tracks };
+            } finally { busy = ''; }
+        }
+        // Resolve a Spotify track (title/artist only) to a true-FLAC candidate
+        // from Kugou/Kuwo/Migu. Strict title+artist+duration fit, else null.
+        async function resolveSpotify(item) {
+            const found = await sources.search(item.title + ' ' + item.artist);
+            return found.find(c => fits(c, item.title, item.artist, item.duration)) || null;
+        }
+
         /* ---------- search / queue / play ---------- */
         async function search(keyword) {
             busy = '正在搜索「' + keyword + '」…';
@@ -100,8 +124,26 @@ mgu.run({
             if (idx < 0 || idx >= queue.length) return;
             const token = ++playToken;
             currentIdx = idx;
-            const item = queue[idx];
+            let item = queue[idx];
             try {
+                if (item.spotify && !item.hash && !item.rid && !item.contentId) {
+                    busy = '正在找无损：' + item.title;
+                    const cand = await resolveSpotify(item);
+                    if (token !== playToken) return;
+                    if (!cand) {
+                        // No true FLAC: fall back to Spotify lossy on the phone
+                        // (full song via Spotify app -> CarPlay). The car cannot
+                        // open the phone app, so the companion page shows a
+                        // one-tap button; librespot/Web SDK do not fit the
+                        // head unit (binary size, OAuth redirect, iOS Safari).
+                        fallback = item;
+                        say('没有无损，手机扫码页点「Spotify 兜底播放」');
+                        busy = '';
+                        updateButtons();
+                        return;
+                    }
+                    item = queue[idx] = cand;
+                }
                 let hit = cacheFind(item);
                 if (!hit) {
                     busy = '正在下载无损：' + item.title;
@@ -117,6 +159,7 @@ mgu.run({
                     say('已下载 ' + info.source + ' FLAC ' + info.bits + 'bit/' +
                         (info.rate / 1000) + 'kHz ' + mb(info.bytes));
                 }
+                fallback = null;
                 busy = '正在播放：' + item.title;
                 await player.play(path.join(cacheDir, hit.file), item.duration || hit.duration);
                 if (token !== playToken) return;
@@ -132,7 +175,7 @@ mgu.run({
         let prefetching = false;
         async function prefetchNext() {
             const next = queue[currentIdx + 1];
-            if (!next || prefetching || cacheFind(next)) return;
+            if (!next || prefetching || next.spotify || cacheFind(next)) return;
             prefetching = true;
             try {
                 const file = path.join(cacheDir,
@@ -169,8 +212,24 @@ mgu.run({
                 enqueue(item, true);
             },
             control,
+            spotify: () => ({ name: spotify.name, tracks: spotify.tracks }),
+            spotifySync: url => spotifySync(url),
+            spotifyPlay: async index => {
+                const item = spotify.tracks[index];
+                if (!item) throw new Error('歌单已过期，重新同步');
+                enqueue(item, true);
+            },
+            spotifyQueue: () => {
+                if (!spotify.tracks.length) throw new Error('先同步歌单');
+                spotify.tracks.forEach(t => enqueue(t, false));
+                mode = 'QUEUE'; page = 'LIST';
+                say('已加入队列 ' + spotify.tracks.length + ' 首');
+            },
             now: () => currentIdx >= 0 && queue[currentIdx] ?
-                { title: queue[currentIdx].title, artist: queue[currentIdx].artist } : null,
+                { title: queue[currentIdx].title, artist: queue[currentIdx].artist,
+                  fallback: fallback && fallback.spotifyId ?
+                      { title: fallback.title,
+                        url: 'https://open.spotify.com/track/' + fallback.spotifyId } : null } : null,
         }, log);
         companion.start();
 
@@ -180,14 +239,14 @@ mgu.run({
             ui.text('BTN_PLAY', player.playing ? '暂停' : '播放');
             ui.text('BTN_NEXT', '下一曲');
             ui.text('BTN_PAGE', page === 'PHONE' ? '返回列表' : '扫码搜歌');
-            ui.text('BTN_MODE', mode === 'RESULTS' ? '队列' : mode === 'QUEUE' ? '已缓存' : '搜索结果');
+            ui.text('BTN_MODE', mode === 'RESULTS' ? '队列' : mode === 'QUEUE' ? '已缓存' : mode === 'CACHE' ? 'Spotify歌单' : '搜索结果');
         }
         ui.onClick('BTN_PREV', () => control('prev'));
         ui.onClick('BTN_PLAY', () => togglePlay());
         ui.onClick('BTN_NEXT', () => control('next'));
         ui.onClick('BTN_PAGE', () => { page = page === 'PHONE' ? 'LIST' : 'PHONE'; updateButtons(); });
         ui.onClick('BTN_MODE', () => {
-            mode = mode === 'RESULTS' ? 'QUEUE' : mode === 'QUEUE' ? 'CACHE' : 'RESULTS';
+            mode = mode === 'RESULTS' ? 'QUEUE' : mode === 'QUEUE' ? 'CACHE' : mode === 'CACHE' ? 'SPOTIFY' : 'RESULTS';
             listPage = 0; page = 'LIST'; updateButtons();
         });
         updateButtons();
@@ -213,6 +272,8 @@ mgu.run({
             if (mode === 'CACHE') return cacheIndex.slice().reverse().map(e => ({
                 item: { title: e.title, artist: e.artist, duration: e.duration, source: e.source },
                 right: e.bits + 'bit ' + mb(e.bytes || 0) }));
+            if (mode === 'SPOTIFY') return spotify.tracks.map(t => ({ item: t,
+                right: cacheFind(t) ? '已缓存' : 'Spotify' }));
             return results.map(r => ({ item: r, right: cacheFind(r) ? '已缓存' : r.source }));
         }
         function renderList(cv, t) {
@@ -220,7 +281,7 @@ mgu.run({
             const pages = Math.max(1, Math.ceil(items.length / ROWS));
             if (listPage >= pages) listPage = pages - 1;
             const shown = items.slice(listPage * ROWS, listPage * ROWS + ROWS);
-            const head = mode === 'RESULTS' ? '搜索结果' : mode === 'QUEUE' ? '播放队列' : '已缓存';
+            const head = mode === 'RESULTS' ? '搜索结果' : mode === 'QUEUE' ? '播放队列' : mode === 'CACHE' ? '已缓存' : ('Spotify · ' + (spotify.name || '歌单'));
             pixelList([mode, listPage, items.length, currentIdx, player.playing,
                 shown.map(s => s.item.title + s.right).join('|')].join('#'), s => {
                 shown.forEach((row, i) => {
@@ -240,7 +301,7 @@ mgu.run({
                 });
                 if (!shown.length)
                     font.draw(s, 'regular', mode === 'RESULTS' ? '扫码用手机搜歌，或点下面常用词' :
-                        mode === 'QUEUE' ? '队列是空的' : '还没有缓存', 16, 60, 24, '#9aa3ad');
+                        mode === 'QUEUE' ? '队列是空的' : mode === 'CACHE' ? '还没有缓存' : '扫码同步 Spotify 歌单', 16, 60, 24, '#9aa3ad');
             });
             cv.text(head + (pages > 1 ? '  ' + (listPage + 1) + '/' + pages : ''), 48, 96, 24, t.text, { literal: true });
             cv.image(IMG_LIST, 48, 110, LIST_W, LIST_H);

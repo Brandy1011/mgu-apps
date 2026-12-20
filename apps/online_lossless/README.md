@@ -9,6 +9,10 @@
 - 播放：文件缓存到车机（上限约 768MB，自动淘汰最旧），用宝马
   MediaPlayer（`OapGenericMedia`）在车机内部播放。上一曲 / 播放暂停 /
   下一曲 / 队列，下一首自动预下载。
+- Spotify 歌单：手机浏览器登录 open.spotify.com，分享歌单链接粘贴到
+  扫码页同步（歌单需公开或链接分享；账号密码不进车机，不播 Spotify
+  加密流）。点歌按歌名+歌手+时长严格匹配酷狗/酷我/咪咕真 FLAC 播放，
+  可整单加入队列，歌单保存在车机。
 - 网络：走手机热点（`mguInternet` 上行），一首 FLAC 约 30MB 流量。
   手机扫码页走 `mgu-lossless-net` 防火墙桥（wlan_bridge 18880 端口）。
 - 中文：自带 GB2312 一级字库子集（`tools/bake_lossless_font.py` 烘焙），

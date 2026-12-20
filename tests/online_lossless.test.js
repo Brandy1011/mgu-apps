@@ -6,6 +6,7 @@ const path = require('path');
 const { verifyFlacHead, fits, matchKey } = require('../apps/online_lossless/sources');
 const { publicIpv4 } = require('../apps/online_lossless/uplink');
 const { Companion, privateAddress } = require('../apps/online_lossless/companion');
+const { playlistId, parseEmbed } = require('../apps/online_lossless/spotify');
 
 // FLAC head: 16bit/44.1kHz, 173 s
 function flacHead(bits, rate, seconds) {
@@ -35,6 +36,18 @@ assert.ok(!publicIpv4('192.168.1.1'));
 assert.ok(!publicIpv4('172.16.222.1'));
 assert.ok(!publicIpv4('127.0.0.1'));
 
+// Spotify web playlist link + embed parsing
+assert.strictEqual(playlistId('https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M?si=abc'), '37i9dQZF1DXcBWIGoYBM5M');
+assert.strictEqual(playlistId('https://open.spotify.com/intl-zh/playlist/37i9dQZF1DXcBWIGoYBM5M'), '37i9dQZF1DXcBWIGoYBM5M');
+assert.strictEqual(playlistId('spotify:playlist:37i9dQZF1DXcBWIGoYBM5M'), '37i9dQZF1DXcBWIGoYBM5M');
+assert.strictEqual(playlistId('https://open.spotify.com/track/37i9dQZF1DXcBWIGoYBM5M'), null);
+const embed = '<script id="__NEXT_DATA__" type="application/json">' + JSON.stringify({props:{pageProps:{state:{data:{entity:{id:'x',title:'古风',trackList:[{title:'牵丝戏',subtitle:'银临,\u00a0Aki阿杰',duration:245000,entityType:'track'}]}}}}}}) + '</script>';
+const parsed = parseEmbed(embed);
+assert.strictEqual(parsed.name, '古风');
+assert.strictEqual(parsed.tracks[0].artist, '银临, Aki阿杰');
+assert.strictEqual(parsed.tracks[0].duration, 245);
+assert.strictEqual(parseEmbed('<html></html>'), null);
+
 // companion pairing + search/play wiring
 assert.ok(privateAddress('172.16.222.5'));
 assert.ok(!privateAddress('8.8.8.8'));
@@ -45,6 +58,10 @@ const companion = new Companion({
     play: i => { played = i; },
     control: () => {},
     now: () => null,
+    spotify: () => ({ name: '古风', tracks: [{ title: '牵丝戏', artist: '银临', duration: 245 }] }),
+    spotifySync: async () => ({ name: '古风', tracks: [{ title: '牵丝戏', artist: '银临', duration: 245 }] }),
+    spotifyPlay: async i => { played = 100 + i; },
+    spotifyQueue: () => {},
 }, console);
 companion.start();
 const http = require('http');
@@ -73,6 +90,12 @@ function req(method, p, body) {
     const play = await req('POST', '/play?t=' + companion.token, { index: 0 });
     assert.strictEqual(play.status, 200);
     assert.strictEqual(played, 0);
+    const sp = await req('POST', '/spotify/sync?t=' + companion.token, { url: 'https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M' });
+    assert.strictEqual(sp.status, 200);
+    assert.strictEqual(JSON.parse(sp.data).tracks[0].title, '牵丝戏');
+    const spp = await req('POST', '/spotify/play?t=' + companion.token, { index: 0 });
+    assert.strictEqual(spp.status, 200);
+    assert.strictEqual(played, 100);
     companion.stop();
     fs.rmdirSync(dir);
     console.log('online_lossless tests passed');
