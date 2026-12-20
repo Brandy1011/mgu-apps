@@ -113,7 +113,7 @@ The same [store catalog](mgu-repo.json) lists **14 apps** and **12 native helper
 | `mgu-light-net` | **0.1.0** | Light Show phone remote |
 | `mgu-phone-bridge` | **0.1.6** | Phone Terminal |
 | `mgu-sound-net` | **0.1.0** | Active Sound phone link |
-| `mgu-sound-pcm` | **0.1.1** | Active Sound head-unit output |
+| `mgu-sound-pcm` | **0.1.101** | Active Sound head-unit output |
 | `mgu-video-ffmpeg` | **1.0.0** | Video Hub decoder (static FFmpeg 7.1.6) |
 | `mgu-video-ytdlp` | **1.1.1** | Video Hub YouTube: yt-dlp 2026.12.06 with QuickJS-ng and its own CA bundle (certifi 2026.11.20) (needs `mgu-python`; uses Node.js 22 when installed) |
 | `mgu-video-net` | **0.1.0** | Video Hub phone import |
