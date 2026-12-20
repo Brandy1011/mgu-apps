@@ -123,24 +123,39 @@ class Player {
         this.playerError = null;
         this.current = { file, tmpFile: staged.target, tmpDir: staged.dir,
             startedAt: Date.now(), pausedAt: 0, pausedTotal: 0, durationSec: durationSec || 0 };
-        let played;
-        try { played = await this.call(this.player, 'playFile', { path: staged.target, languageCode: 0 }); }
-        catch (e) { played = { error: e.message }; }
-        if (!playerOk(played)) {
-            const why = played && (played.EntError || played.error) || '未知';
-            await this.stop(false);
-            throw new Error('宝马播放器拒绝了文件（' + why + '）');
-        }
-        try { await this.link(); } catch (e) { this.log.warn('[lossless] link: ' + e.message); }
-        // Proof of playback: the clock advances between two samples. Kick PLAY
-        // once if it stands still (the player may load the item stopped).
-        let last = null, proof = false;
-        for (let t = 0; t < 3000 && !this.playerError && !proof; t += 500) {
-            await delay(500);
-            const now = await this.playerTime();
-            if (now !== null && last !== null && now > last) proof = true;
-            if (!proof && t === 500) await this.button('PLAY');
-            last = now;
+        // Connection order differs per channel in the reports: Overlay wants
+        // playFile-then-connect, RideTube's Media channel connect-then-playFile.
+        // Try late-connect first; if the clock never moves, retry the other way.
+        let proof = false;
+        for (const late of [true, false]) {
+            this.playerError = null;
+            if (!late) {
+                await this.button('STOP');
+                try { await this.link(); } catch (e) { this.log.warn('[lossless] link: ' + e.message); }
+            }
+            let played;
+            try { played = await this.call(this.player, 'playFile', { path: staged.target, languageCode: 0 }); }
+            catch (e) { played = { error: e.message }; }
+            if (!playerOk(played)) {
+                const why = played && (played.EntError || played.error) || '未知';
+                if (late) { this.log.warn('[lossless] playFile refused (' + why + '), retrying connect-first'); continue; }
+                await this.stop(false);
+                throw new Error('宝马播放器拒绝了文件（' + why + '）');
+            }
+            if (late) {
+                try { await this.link(); } catch (e) { this.log.warn('[lossless] link: ' + e.message); }
+            }
+            this.current.startedAt = Date.now();
+            let last = null;
+            for (let t = 0; t < 3000 && !this.playerError && !proof; t += 500) {
+                await delay(500);
+                const now = await this.playerTime();
+                if (now !== null && last !== null && now > last) proof = true;
+                if (!proof && t === 500) await this.button('PLAY');
+                last = now;
+            }
+            if (proof) break;
+            if (late) this.log.warn('[lossless] clock still, retrying connect-first');
         }
         if (this.playerError) {
             const why = typeof this.playerError === 'object' ?
