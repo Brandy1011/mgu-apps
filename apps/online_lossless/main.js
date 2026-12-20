@@ -22,7 +22,16 @@ const { Companion } = require('./companion');
 
 const W = 1600, H = 520;
 const IMG_LIST = 23421;
-const LIST_W = 1504, LIST_H = 330, ROW_H = 55, ROWS = 6;
+// Spotify-style layout: black sidebar, playlist in the middle, big cover
+// panel on the right, player bar along the bottom. Spotify green accent.
+const GREEN = '#1db954', BG = '#121212', PANEL = '#181818', CARD = '#232323';
+const TEXT = '#ffffff', DIM = '#b3b3b3', FAINT = '#727272';
+const SIDE_W = 208, BAR_Y = 444;
+const LIST_X = 232, LIST_Y = 128, LIST_W = 924, ROW_H = 54, ROWS = 5;
+const LIST_H = ROW_H * ROWS;
+const COVER_PALETTES = [['#1db954', '#0d5c2e'], ['#7358ff', '#2d1b69'], ['#e8115b', '#5c0a26'],
+    ['#148a08', '#0a3d04'], ['#ba5d07', '#4d2603'], ['#0d73ec', '#062f63'],
+    ['#e61e32', '#5c0a12'], ['#27856a', '#0f3d30']];
 const CACHE_CAP = 768 * 1024 * 1024;
 const PRESETS = ['浅影阿', '古风', '红昭愿', '牵丝戏', '赤伶', '周杰伦', '林俊杰', '邓紫棋'];
 
@@ -252,19 +261,73 @@ mgu.run({
         updateButtons();
         process.once('exit', () => { companion.stop(); player.stop(true); });
 
-        /* ---------- drawing ---------- */
-        const drawn = {};
-        function pixelList(key, paint) {
-            if (drawn.key === key) return;
-            const surface = font.surface(LIST_W, LIST_H, '#101216');
-            paint(surface);
-            setImage(IMG_LIST, LIST_W, LIST_H, surface.d);
-            drawn.key = key;
+        /* ---------- drawing (Spotify-style, pixel frame) ----------
+         * The kit CJK atlas misses many characters (搜索/队列/歌单 render as ?),
+         * so the whole frame is rasterised with this app's own GB2312 font
+         * into one image; tap targets are recorded over it. Redrawn only
+         * when the state key changes (progress ticks once a second). */
+        let frameSurface = null, frameKey = '';
+        function px(s, x, y, w, h, hex) {
+            x = Math.max(0, Math.round(x)); y = Math.max(0, Math.round(y));
+            w = Math.min(s.w - x, Math.round(w)); h = Math.min(s.h - y, Math.round(h));
+            if (w <= 0 || h <= 0) return;
+            const [r, g, b] = hexRgb(hex);
+            const row = Buffer.from([r, g, b, 255]);
+            for (let py = y; py < y + h; py++)
+                s.d.fill(row, (py * s.w + x) * 4, (py * s.w + x + w) * 4);
+        }
+        function pxRound(s, x, y, w, h, r, hex) {
+            for (let py = 0; py < h; py++) {
+                const dy = py < r ? r - py : py >= h - r ? py - (h - r - 1) : 0;
+                const inset = dy ? Math.round(r - Math.sqrt(Math.max(0, r * r - dy * dy))) : 0;
+                px(s, x + inset, y + py, w - inset * 2, 1, hex);
+            }
+        }
+        function pxCircle(s, cx, cy, r, hex) {
+            for (let py = -r; py <= r; py++) {
+                const dx = Math.floor(Math.sqrt(r * r - py * py));
+                px(s, cx - dx, cy + py, dx * 2 + 1, 1, hex);
+            }
+        }
+        function pxTri(s, x1, y1, x2, y2, x3, y3, hex) {
+            const minY = Math.min(y1, y2, y3), maxY = Math.max(y1, y2, y3);
+            for (let y = minY; y <= maxY; y++) {
+                const xs = [];
+                for (const [ax, ay, bx, by] of [[x1, y1, x2, y2], [x2, y2, x3, y3], [x3, y3, x1, y1]]) {
+                    if ((ay <= y && by > y) || (by <= y && ay > y))
+                        xs.push(ax + (y - ay) * (bx - ax) / (by - ay));
+                }
+                if (xs.length >= 2) px(s, Math.min(...xs), y, Math.max(...xs) - Math.min(...xs) + 1, 1, hex);
+            }
+        }
+        function pxGrad(s, x, y, w, h, hex1, hex2) {
+            const c1 = hexRgb(hex1), c2 = hexRgb(hex2);
+            for (let py = 0; py < h; py++) {
+                const f = py / Math.max(1, h - 1);
+                const row = Buffer.from([0, 1, 2].map(i => Math.round(c1[i] + (c2[i] - c1[i]) * f)).concat(255));
+                s.d.fill(row, ((y + py) * s.w + x) * 4, ((y + py) * s.w + x + w) * 4);
+            }
         }
         function fitText(text, size, width) {
             let s = font.supported(String(text || '')).text;
             while (s.length > 1 && font.measure('regular', s, size) > width) s = s.slice(0, -1);
             return s;
+        }
+        function paletteFor(text) {
+            let h = 0;
+            for (const ch of String(text || '')) h = (Math.imul(h, 31) + ch.codePointAt(0)) >>> 0;
+            return COVER_PALETTES[h % COVER_PALETTES.length];
+        }
+        function hexRgb(hex) {
+            return [parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16)];
+        }
+        // Generated cover: gradient + title's first character (no image
+        // decoder on the head unit for real artwork).
+        function coverTile(s, x, y, size, title) {
+            const [c1, c2] = paletteFor(title);
+            pxGrad(s, x, y, size, size, c1, c2);
+            const ch = font.supported(String(title || '无')).text.slice(0, 1) || '无';
+            font.draw(s, 'regular', ch, x + size / 2, y + size * 0.72, size * 0.52, '#ffffff', { align: 'center' });
         }
         function listItems() {
             if (mode === 'QUEUE') return queue.map((q, i) => ({ item: q, queueIdx: i,
@@ -276,96 +339,195 @@ mgu.run({
                 right: cacheFind(t) ? '已缓存' : 'Spotify' }));
             return results.map(r => ({ item: r, right: cacheFind(r) ? '已缓存' : r.source }));
         }
-        function renderList(cv, t) {
-            const items = listItems();
-            const pages = Math.max(1, Math.ceil(items.length / ROWS));
-            if (listPage >= pages) listPage = pages - 1;
-            const shown = items.slice(listPage * ROWS, listPage * ROWS + ROWS);
-            const head = mode === 'RESULTS' ? '搜索结果' : mode === 'QUEUE' ? '播放队列' : mode === 'CACHE' ? '已缓存' : ('Spotify · ' + (spotify.name || '歌单'));
-            pixelList([mode, listPage, items.length, currentIdx, player.playing,
-                shown.map(s => s.item.title + s.right).join('|')].join('#'), s => {
-                shown.forEach((row, i) => {
-                    const y = i * ROW_H;
-                    const isCurrent = mode === 'QUEUE' && row.queueIdx === currentIdx;
-                    if (isCurrent) {
-                        for (let py = y; py < y + ROW_H - 4; py++)
-                            for (let px = 0; px < LIST_W; px++) {
-                                const o = (py * LIST_W + px) * 4;
-                                s.d[o] = 24; s.d[o + 1] = 58; s.d[o + 2] = 38; s.d[o + 3] = 255;
-                            }
+        const MODES = [['RESULTS', '搜索结果'], ['QUEUE', '播放队列'], ['CACHE', '已缓存'], ['SPOTIFY', 'Spotify 歌单']];
+        function paintFrame(s, now, badge, status) {
+            px(s, 0, 0, W, H, BG);
+            /* sidebar */
+            px(s, 0, 0, SIDE_W, BAR_Y, '#000000');
+            pxCircle(s, 40, 44, 17, GREEN);
+            font.draw(s, 'regular', '无损音乐', 68, 54, 25, TEXT);
+            MODES.forEach(([m, label], i) => {
+                const y = 96 + i * 52, active = page === 'LIST' && mode === m;
+                if (active) { pxRound(s, 12, y, SIDE_W - 24, 44, 8, CARD); px(s, 12, y + 8, 4, 28, GREEN); }
+                font.draw(s, 'regular', label, 36, y + 30, 21, active ? TEXT : DIM);
+            });
+            const sy = 96 + MODES.length * 52 + 18;
+            pxRound(s, 12, sy, SIDE_W - 24, 46, 23, page === 'PHONE' ? GREEN : CARD);
+            font.draw(s, 'regular', '扫码搜歌', SIDE_W / 2, sy + 31, 21,
+                page === 'PHONE' ? '#000000' : TEXT, { align: 'center' });
+            font.draw(s, 'regular', fitText(uplink.status(), 16, SIDE_W - 32), 20, BAR_Y - 18, 16, FAINT);
+            if (page === 'PHONE') {
+                pxGrad(s, SIDE_W, 0, W - SIDE_W, 128, '#1f3d2b', BG);
+                font.draw(s, 'regular', '手机扫码搜歌', LIST_X, 62, 40, TEXT);
+                const link = companion.link();
+                if (!link) {
+                    font.draw(s, 'regular', '还没连上手机热点，车机没有局域网地址。', LIST_X, 180, 22, '#e8b93e');
+                    font.draw(s, 'regular', '在应用商店设置里连手机热点后回来。', LIST_X, 222, 20, DIM);
+                } else {
+                    let code = null;
+                    try { code = qrcode(0, 'M'); code.addData(link); code.make(); } catch (_) {}
+                    if (code) {
+                        const n = code.getModuleCount(), cell = Math.floor(280 / (n + 6));
+                        const ox = 280, oy = 140;
+                        pxRound(s, ox - 16, oy - 16, cell * (n + 6) + 32, cell * (n + 6) + 32, 16, '#ffffff');
+                        for (let r = 0; r < n; r++) for (let c = 0; c < n; c++)
+                            if (code.isDark(r, c)) px(s, ox + (c + 3) * cell, oy + (r + 3) * cell, cell, cell, '#05070a');
                     }
-                    font.draw(s, 'regular', fitText(row.item.title, 26, 900), 16, y + 36, 26, '#f2f4f6');
-                    font.draw(s, 'regular', fitText(row.item.artist, 20, 420), 940, y + 34, 20, '#9aa3ad');
+                    font.draw(s, 'regular', '手机连同一个热点，扫码打开页面搜歌，点结果就在车里播。', 700, 210, 22, TEXT);
+                    font.draw(s, 'regular', '也可以在页面里同步 Spotify 网页版歌单。', 700, 252, 20, DIM);
+                    font.draw(s, 'regular', link, 700, 300, 18, DIM);
+                    if (companion.error) font.draw(s, 'regular', companion.error, 700, 348, 20, '#e8b93e');
+                }
+            } else {
+                /* playlist header + rows */
+                const items = listItems();
+                const pages = Math.max(1, Math.ceil(items.length / ROWS));
+                if (listPage >= pages) listPage = pages - 1;
+                const shown = items.slice(listPage * ROWS, listPage * ROWS + ROWS);
+                const head = mode === 'RESULTS' ? '搜索结果' : mode === 'QUEUE' ? '播放队列' :
+                    mode === 'CACHE' ? '已缓存' : (spotify.name || 'Spotify 歌单');
+                pxGrad(s, SIDE_W, 0, 1168 - SIDE_W, 128, '#1f3d2b', BG);
+                font.draw(s, 'regular', fitText(head, 40, 700), LIST_X, 62, 40, TEXT);
+                font.draw(s, 'regular', items.length + ' 首' +
+                    (pages > 1 ? '  ·  ' + (listPage + 1) + '/' + pages : '') +
+                    (badge ? '  ·  ' + badge : ''), LIST_X, 94, 18, DIM);
+                if (pages > 1) {
+                    pxRound(s, 1020, 30, 56, 40, 20, CARD);
+                    font.draw(s, 'regular', '<', 1048, 59, 26, listPage > 0 ? TEXT : FAINT, { align: 'center' });
+                    pxRound(s, 1088, 30, 56, 40, 20, CARD);
+                    font.draw(s, 'regular', '>', 1116, 59, 26, listPage < pages - 1 ? TEXT : FAINT, { align: 'center' });
+                }
+                shown.forEach((row, i) => {
+                    const y = LIST_Y + i * ROW_H;
+                    const isCurrent = mode === 'QUEUE' && row.queueIdx === currentIdx;
+                    if (isCurrent) pxRound(s, LIST_X, y + 2, LIST_W, ROW_H - 4, 8, CARD);
+                    font.draw(s, 'regular', String(listPage * ROWS + i + 1), LIST_X + 34, y + 35, 19,
+                        isCurrent ? GREEN : FAINT, { align: 'center' });
+                    coverTile(s, LIST_X + 56, y + 5, 44, row.item.title);
+                    font.draw(s, 'regular', fitText(row.item.title, 23, 560), LIST_X + 118, y + 27, 23,
+                        isCurrent ? GREEN : TEXT);
+                    font.draw(s, 'regular', fitText(row.item.artist, 18, 560), LIST_X + 118, y + 48, 18, DIM);
                     font.draw(s, 'regular', clock(row.item.duration) + '  ' + row.right,
-                        LIST_W - 16, y + 34, 20, '#9aa3ad', { align: 'right' });
+                        LIST_X + LIST_W - 14, y + 35, 18, isCurrent ? GREEN : DIM, { align: 'right' });
                 });
                 if (!shown.length)
                     font.draw(s, 'regular', mode === 'RESULTS' ? '扫码用手机搜歌，或点下面常用词' :
-                        mode === 'QUEUE' ? '队列是空的' : mode === 'CACHE' ? '还没有缓存' : '扫码同步 Spotify 歌单', 16, 60, 24, '#9aa3ad');
-            });
-            cv.text(head + (pages > 1 ? '  ' + (listPage + 1) + '/' + pages : ''), 48, 96, 24, t.text, { literal: true });
-            cv.image(IMG_LIST, 48, 110, LIST_W, LIST_H);
-            shown.forEach((row, i) => {
-                cv.target(48, 110 + i * ROW_H, LIST_W, ROW_H - 4, () => {
-                    if (mode === 'QUEUE') playAt(row.queueIdx);
-                    else enqueue(row.item, true);
-                }, 'ROW_' + i, 8);
-            });
-            if (pages > 1) {
-                cv.target(48, 448, 180, 44, () => { listPage = Math.max(0, listPage - 1); }, 'PG_PREV', 8);
-                cv.text('上一页', 70, 477, 20, t.dim, { literal: true });
-                cv.target(250, 448, 180, 44, () => { listPage = Math.min(pages - 1, listPage + 1); }, 'PG_NEXT', 8);
-                cv.text('下一页', 272, 477, 20, t.dim, { literal: true });
+                        mode === 'QUEUE' ? '队列是空的' : mode === 'CACHE' ? '还没有缓存' : '扫码同步 Spotify 歌单',
+                        LIST_X + 16, LIST_Y + 60, 24, DIM);
+                PRESETS.forEach((word, i) => {
+                    const x = LIST_X + i * 116;
+                    pxRound(s, x, LIST_Y + LIST_H + 8, 108, 36, 18, CARD);
+                    font.draw(s, 'regular', word, x + 54, LIST_Y + LIST_H + 32, 18, TEXT, { align: 'center' });
+                });
+                /* now-playing cover panel */
+                px(s, 1168, 0, W - 1168, BAR_Y, PANEL);
+                const x = 1188, size = 264;
+                coverTile(s, x, 24, size, now ? now.title : '无损音乐');
+                font.draw(s, 'regular', fitText(now ? now.title : '无损音乐', 27, size), x, 24 + size + 42, 27, TEXT);
+                font.draw(s, 'regular', fitText(now ? now.artist : '搜一首歌，车机里播真无损', 20, size),
+                    x, 24 + size + 74, 20, DIM);
+                if (now) {
+                    pxRound(s, x, 24 + size + 92, 118, 34, 17, fallback ? CARD : GREEN);
+                    font.draw(s, 'regular', fallback ? 'Spotify 兜底' : 'FLAC 无损', x + 59,
+                        24 + size + 115, 18, fallback ? TEXT : '#000000', { align: 'center' });
+                    if (now.source) font.draw(s, 'regular', now.source, x + 132, 24 + size + 115, 18, DIM);
+                }
             }
-            // preset search chips
-            PRESETS.forEach((word, i) => {
-                const x = 470 + i * 132;
-                cv.roundRect(x, 448, 122, 44, 22, '#1c2026');
-                cv.text(word, x + 61, 477, 19, t.text, { align: 'center', literal: true });
-                cv.target(x, 448, 122, 44, () => search(word).catch(() => {}), 'CHIP_' + i, 22);
-            });
+            /* bottom player bar */
+            px(s, 0, BAR_Y, W, H - BAR_Y, PANEL);
+            px(s, 0, BAR_Y, W, 1, '#282828');
+            if (now) {
+                coverTile(s, 16, BAR_Y + 12, 52, now.title);
+                font.draw(s, 'regular', fitText(now.title, 20, 300), 82, BAR_Y + 34, 20, TEXT);
+                font.draw(s, 'regular', fitText(now.artist, 17, 300), 82, BAR_Y + 58, 17, DIM);
+            } else {
+                font.draw(s, 'regular', '无损音乐', 20, BAR_Y + 42, 20, DIM);
+            }
+            const cx = W / 2, cy = BAR_Y + 26;
+            pxTri(s, cx - 78, cy - 11, cx - 78, cy + 11, cx - 98, cy, DIM);
+            px(s, cx - 104, cy - 11, 5, 22, DIM);
+            pxCircle(s, cx, cy, 21, TEXT);
+            if (player.playing) {
+                px(s, cx - 8, cy - 10, 6, 20, '#000000');
+                px(s, cx + 2, cy - 10, 6, 20, '#000000');
+            } else {
+                pxTri(s, cx - 6, cy - 11, cx - 6, cy + 11, cx + 12, cy, '#000000');
+            }
+            pxTri(s, cx + 78, cy - 11, cx + 78, cy + 11, cx + 98, cy, DIM);
+            px(s, cx + 99, cy - 11, 5, 22, DIM);
+            const pos = now ? player.positionSec() : 0;
+            const dur = now ? (now.duration || 0) : 0;
+            const frac = dur > 0 ? Math.min(1, pos / dur) : 0;
+            const pxX = cx - 260, pw = 520, py = BAR_Y + 62;
+            font.draw(s, 'regular', clock(pos), pxX - 14, py + 6, 16, DIM, { align: 'right' });
+            pxRound(s, pxX, py, pw, 5, 3, '#4d4d4d');
+            if (frac > 0) pxRound(s, pxX, py, Math.max(5, pw * frac), 5, 3, GREEN);
+            pxCircle(s, Math.round(pxX + pw * frac), py + 2, 7, TEXT);
+            font.draw(s, 'regular', clock(dur), pxX + pw + 14, py + 6, 16, DIM);
+            if (status)
+                font.draw(s, 'regular', fitText(status, 18, 360), W - 20, BAR_Y + 42, 18,
+                    download || busy ? GREEN : DIM, { align: 'right' });
         }
-        function renderPhone(cv, t) {
-            cv.text('手机扫码搜歌', 48, 96, 26, t.text, { literal: true });
-            const link = companion.link();
-            if (!link) {
-                cv.text('还没连上手机热点，车机没有局域网地址。', 48, 160, 22, t.warn, { literal: true });
-                cv.text('在应用商店设置里连手机热点后回来。', 48, 200, 20, t.dim, { literal: true });
-                return;
+        function addTargets(cv) {
+            MODES.forEach(([m], i) => {
+                cv.target(12, 96 + i * 52, SIDE_W - 24, 44, () => {
+                    mode = m; listPage = 0; page = 'LIST'; updateButtons();
+                }, 'NAV_' + m, 8);
+            });
+            cv.target(12, 96 + MODES.length * 52 + 18, SIDE_W - 24, 46, () => {
+                page = page === 'PHONE' ? 'LIST' : 'PHONE'; updateButtons();
+            }, 'NAV_SCAN', 23);
+            if (page === 'LIST') {
+                const items = listItems();
+                const pages = Math.max(1, Math.ceil(items.length / ROWS));
+                const shown = items.slice(listPage * ROWS, listPage * ROWS + ROWS);
+                if (pages > 1) {
+                    cv.target(1020, 30, 56, 40, () => { listPage = Math.max(0, listPage - 1); }, 'PG_PREV', 20);
+                    cv.target(1088, 30, 56, 40, () => { listPage = Math.min(pages - 1, listPage + 1); }, 'PG_NEXT', 20);
+                }
+                shown.forEach((row, i) => {
+                    cv.target(LIST_X, LIST_Y + i * ROW_H, LIST_W, ROW_H - 4, () => {
+                        if (mode === 'QUEUE') playAt(row.queueIdx);
+                        else enqueue(row.item, true);
+                    }, 'ROW_' + i, 8);
+                });
+                PRESETS.forEach((word, i) => {
+                    cv.target(LIST_X + i * 116, LIST_Y + LIST_H + 8, 108, 36,
+                        () => search(word).catch(() => {}), 'CHIP_' + i, 18);
+                });
             }
-            let code = null;
-            try { code = qrcode(0, 'M'); code.addData(link); code.make(); } catch (_) {}
-            if (code) {
-                const n = code.getModuleCount(), size = 300, cell = Math.floor(size / (n + 6));
-                const ox = 120, oy = 130;
-                cv.roundRect(ox - 16, oy - 16, cell * (n + 6) + 32, cell * (n + 6) + 32, 16, '#ffffff');
-                for (let r = 0; r < n; r++) for (let c = 0; c < n; c++)
-                    if (code.isDark(r, c)) cv.fillRect(ox + (c + 3) * cell, oy + (r + 3) * cell, cell, cell, '#05070a');
-            }
-            cv.text('手机连同一个热点，扫码打开页面搜歌，点结果就在车里播。', 560, 200, 22, t.text, { literal: true });
-            cv.text(link, 560, 250, 18, t.dim, { literal: true });
-            if (companion.error) cv.text(companion.error, 560, 300, 20, t.warn, { literal: true });
+            const cx = W / 2, cy = BAR_Y + 26;
+            cv.target(cx - 118, cy - 20, 52, 40, () => control('prev'), 'BAR_PREV', 20);
+            cv.target(cx - 24, cy - 24, 48, 48, () => control('play'), 'BAR_PLAY', 24);
+            cv.target(cx + 66, cy - 20, 52, 40, () => control('next'), 'BAR_NEXT', 20);
         }
         ctx.loop('MAIN', 4, async () => {
-            const t = ctx.theme();
-            const cv = ctx.canvas(W, H).clear(t.bg);
+            const cv = ctx.canvas(W, H).clear(BG);
             try {
                 const now = currentIdx >= 0 ? queue[currentIdx] : null;
                 const badge = busy || (download ? '下载 ' + download.source + ' ' +
-                    (download.total ? Math.floor(download.got * 100 / download.total) + '%' : mb(download.got)) :
-                    now ? (player.playing ? '播放中' : '已暂停') + ' ' + clock(player.positionSec()) +
-                        ' / ' + clock(now.duration) : uplink.status());
-                G.frame(cv, t, ['无损音乐'], 0, [{ text: badge }]);
-                if (page === 'PHONE') renderPhone(cv, t);
-                else renderList(cv, t);
-                if (now && page !== 'PHONE')
-                    cv.text('正在播放：' + now.title + ' · ' + now.artist, 48, 508, 19, t.dim, { literal: true });
-                else if (notice && Date.now() < noticeUntil)
-                    cv.text(notice.slice(0, 90), 48, 508, 19, t.warn, { literal: true });
+                    (download.total ? Math.floor(download.got * 100 / download.total) + '%' : mb(download.got)) : '');
+                const status = badge || (notice && Date.now() < noticeUntil ? notice :
+                    now ? (player.playing ? '播放中' : '已暂停') : '');
+                const items = page === 'LIST' ? listItems() : [];
+                const key = [page, mode, listPage, items.length, currentIdx, player.playing,
+                    now ? now.title + now.artist : '', fallback ? 'fb' : '',
+                    Math.floor(player.positionSec()), badge, status, uplink.status(),
+                    companion.link() || '', companion.error || '',
+                    items.slice(listPage * ROWS, listPage * ROWS + ROWS)
+                        .map(r => r.item.title + r.right).join('|')].join('#');
+                if (key !== frameKey) {
+                    if (!frameSurface) frameSurface = font.surface(W, H, BG);
+                    paintFrame(frameSurface, now, badge, status);
+                    setImage(IMG_LIST, W, H, frameSurface.d);
+                    frameKey = key;
+                }
+                cv.image(IMG_LIST, 0, 0, W, H);
+                addTargets(cv);
             } catch (e) {
-                cv.clear(t.bg);
-                cv.text('无损音乐 / 显示错误', 48, 100, 30, t.warn, { literal: true });
-                cv.text(String(e && e.message || e).slice(0, 100), 48, 150, 21, t.text, { literal: true });
+                cv.clear(BG);
+                cv.text('无损音乐 / 显示错误', 48, 100, 30, '#e8b93e', { literal: true });
+                cv.text(String(e && e.message || e).slice(0, 100), 48, 150, 21, TEXT, { literal: true });
             }
             await ui.image('MAIN_GFX', cv);
         });

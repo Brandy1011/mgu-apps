@@ -463,7 +463,7 @@
       "id": "online_lossless",
       "kind": "app",
       "title": "无损音乐",
-      "version": "0.1.103",
+      "version": "0.1.104",
       "path": "apps/online_lossless",
       "icon": "icon.png",
       "mguHmi": [
