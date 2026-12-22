@@ -161,6 +161,19 @@ class Kugou {
     }
     async register() {
         if (this.id.dfid && this.id.dfid.length > 1) return this.id.dfid;
+        // The endpoint frequently answers status:1 with data:[] (no dfid);
+        // measured live, roughly half the attempts. Retry until it issues one.
+        let lastError = null;
+        for (let attempt = 0; attempt < 10; attempt++) {
+            try {
+                const dfid = await this._registerOnce();
+                if (dfid) { this.id.dfid = dfid; this.saveId(); return dfid; }
+            } catch (e) { lastError = e; }
+            if (attempt < 9) await new Promise(r => setTimeout(r, 250));
+        }
+        throw lastError || new Error('酷狗注册失败');
+    }
+    async _registerOnce() {
         const aesKey = crypto.randomBytes(3).toString('hex'); // 6 hex chars
         const keyHash = md5hex(aesKey);
         const encKey = Buffer.from(keyHash.slice(0, 16), 'ascii');
@@ -179,19 +192,38 @@ class Kugou {
         params.signature = kgSign(params, body);
         const r = await this.up.request('https://userservice.kugou.com/risk/v2/r_register_dev?' + qs(params),
             { method: 'POST', headers: this.headers('-', time), body, maxBody: 1024 * 1024 });
-        let text = r.body.toString('utf8');
+        // The register endpoint answers with RAW AES ciphertext bytes
+        // (application/octet-stream, 48/80 bytes), not base64 text.
+        // Decoding it as utf8 then base64 corrupts the bytes and the
+        // decipher dies with "data not multiple of block length"
+        // (car: error:0606508A:digital envelope routines...).
+        const raw = Buffer.isBuffer(r.body) ? r.body : Buffer.from(String(r.body || ''), 'utf8');
+        let text = raw.toString('utf8').replace(/^\s+/, '');
         if (text[0] !== '{') {
-            const decipher = crypto.createDecipheriv('aes-128-cbc', encKey, encIv);
-            decipher.setAutoPadding(false);
-            let plain = Buffer.concat([decipher.update(Buffer.from(text, 'base64')), decipher.final()]);
-            const pad = plain[plain.length - 1];
-            if (pad > 0 && pad <= 16) plain = plain.slice(0, plain.length - pad);
-            text = plain.toString('utf8');
+            const decrypt = buf => {
+                const decipher = crypto.createDecipheriv('aes-128-cbc', encKey, encIv);
+                decipher.setAutoPadding(false);
+                let plain = Buffer.concat([decipher.update(buf), decipher.final()]);
+                const pad = plain[plain.length - 1];
+                if (pad > 0 && pad <= 16) plain = plain.slice(0, plain.length - pad);
+                return plain.toString('utf8');
+            };
+            const candidates = [];
+            if (raw.length && raw.length % 16 === 0) candidates.push(raw);
+            const b64 = Buffer.from(text.trim(), 'base64');
+            if (b64.length && b64.length % 16 === 0 && !candidates.length) candidates.push(b64);
+            text = '';
+            for (const buf of candidates) {
+                try {
+                    const plain = decrypt(buf).replace(/^\s+/, '');
+                    if (plain[0] === '{') { text = plain; break; }
+                } catch (_) {}
+            }
+            if (!text) return '';
         }
-        const dfid = str(obj(obj(JSON.parse(text)).data).dfid);
-        if (!dfid) throw new Error('酷狗注册失败');
-        this.id.dfid = dfid; this.saveId();
-        return dfid;
+        let parsed = null;
+        try { parsed = JSON.parse(text); } catch (_) { return ''; }
+        return str(obj(obj(parsed).data).dfid);
     }
     async links(cand, mode, retried) {
         const dfid = await this.register();

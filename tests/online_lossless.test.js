@@ -3,7 +3,8 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { verifyFlacHead, fits, matchKey } = require('../apps/online_lossless/sources');
+const crypto = require('crypto');
+const { verifyFlacHead, fits, matchKey, Sources } = require('../apps/online_lossless/sources');
 const { publicIpv4 } = require('../apps/online_lossless/uplink');
 const { Companion, privateAddress } = require('../apps/online_lossless/companion');
 const { playlistId, parseEmbed } = require('../apps/online_lossless/spotify');
@@ -79,6 +80,34 @@ function req(method, p, body) {
     });
 }
 (async () => {
+    // Kugou register: endpoint returns RAW AES ciphertext (not base64) and
+    // often status:1/data:[] with no dfid. Raw bytes must decrypt and the
+    // empty answer must be retried, not die as 0606508A block-length error.
+    const kgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lossless-kg-'));
+    fs.writeFileSync(path.join(kgDir, 'kugou-id.json'),
+        JSON.stringify({ guid: '11111111-2222-4333-8444-555555555555', dfid: '' }));
+    const realRandomBytes = crypto.randomBytes;
+    crypto.randomBytes = n => n === 3 ? Buffer.from([0xab, 0xcd, 0xef]) : realRandomBytes(n);
+    try {
+        const keyHash = crypto.createHash('md5').update('abcdef', 'utf8').digest('hex');
+        const enc = plain => {
+            const c = crypto.createCipheriv('aes-128-cbc',
+                Buffer.from(keyHash.slice(0, 16), 'ascii'),
+                Buffer.from(keyHash.slice(16, 32), 'ascii'));
+            return Buffer.concat([c.update(plain, 'utf8'), c.final()]);
+        };
+        const replies = [enc('{"status":1,"error_code":0,"data":[]}'),
+            enc('{"status":1,"error_code":0,"data":{"dfid":"test-dfid-123"}}')];
+        let calls = 0;
+        const stubUp = { request: async () => ({ status: 200, headers: {}, body: replies[calls++] }) };
+        const sources = new Sources(stubUp, kgDir, console);
+        assert.strictEqual(await sources.kugou.register(), 'test-dfid-123');
+        assert.strictEqual(calls, 2, 'empty register answer retried');
+    } finally {
+        crypto.randomBytes = realRandomBytes;
+        fs.unlinkSync(path.join(kgDir, 'kugou-id.json'));
+        fs.rmdirSync(kgDir);
+    }
     await new Promise(r => setTimeout(r, 200));
     const health = await req('GET', '/.mgu-lossless-health');
     assert.strictEqual(health.status, 200);
