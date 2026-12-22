@@ -23,7 +23,6 @@ const obj = v => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
 /* ---------------- matching ---------------- */
 const VERSION_WORDS = ['live', 'remix', 'dj', 'cover', '伴奏', '现场', '翻唱', '纯音乐', 'karaoke'];
 function matchKey(s) {
-    // explicit punctuation class: \p{...} does not parse on the car's Node 8
     return String(s || '').toLowerCase().replace(/[\s!-/:-@\[-`{-~，。、；：？！·…—「」『』《》〈〉【】（）［］｛｝“”‘’～￥]+/g, '');
 }
 function sameArtist(a, b) {
@@ -64,6 +63,33 @@ function verifyFlacFile(file, duration) {
         const head = Buffer.alloc(64);
         const n = fs.readSync(fd, head, 0, 64, 0);
         return verifyFlacHead(head.slice(0, n), st.size, duration);
+    } catch (_) { return null; } finally { if (fd !== undefined) try { fs.closeSync(fd); } catch (_) {} }
+}
+
+/* ---------------- ordinary-quality (lossy) verification ---------------- */
+// MP3/AAC/Ogg bytes only, big enough for the whole song at >=64kbps:
+// VIP placeholder clips and previews fail the size/duration window.
+function verifyLossyHead(head, size, duration) {
+    if (!head || head.length < 12 || size < 256000) return null;
+    const id3 = head.toString('ascii', 0, 3) === 'ID3';
+    const sync = head[0] === 0xff && (head[1] & 0xe0) === 0xe0;
+    const ftyp = head.toString('ascii', 4, 8) === 'ftyp';
+    const ogg = head.toString('ascii', 0, 4) === 'OggS';
+    if (!id3 && !sync && !ftyp && !ogg) return null;
+    if (duration > 0) {
+        const bps = size * 8 / duration;
+        if (bps < 48000 || bps > 640000) return null;
+    }
+    return { bits: 0, rate: 0, seconds: duration || 0 };
+}
+function verifyLossyFile(file, duration) {
+    let fd;
+    try {
+        const st = fs.statSync(file);
+        fd = fs.openSync(file, 'r');
+        const head = Buffer.alloc(64);
+        const n = fs.readSync(fd, head, 0, 64, 0);
+        return verifyLossyHead(head.slice(0, n), st.size, duration);
     } catch (_) { return null; } finally { if (fd !== undefined) try { fs.closeSync(fd); } catch (_) {} }
 }
 
@@ -112,7 +138,7 @@ class Kugou {
             'kg-rf': 'B9EDA08A64250DEFFBCADDEE00F8F25F',
         }, extra || {});
     }
-    async search(keyword) {
+    async search(keyword, lossy) {
         const url = 'http://mobilecdn.kugou.com/api/v3/search/song?' + qs({
             format: 'json', keyword, page: 1, pagesize: 30, showtype: 1 });
         const root = obj(await this.up.json(url));
@@ -126,9 +152,11 @@ class Kugou {
             const o = obj(it);
             return { source: '酷狗', title: str(o.songname), artist: str(o.singername),
                 duration: num(o.duration), hash: str(o.hash).toLowerCase(),
+                hash320: str(o['320hash']).toLowerCase(), size: num(o.filesize),
                 sqhash: str(o.sqhash).toLowerCase(), sqsize: num(o.sqfilesize), pay: num(o.pay_type_sq),
                 albumId: str(o.album_id) || '0', albumAudioId: str(o.album_audio_id) || '0' };
-        }).filter(c => c.title && c.hash && c.sqhash && c.sqsize >= 1000000)
+        }).filter(c => c.title && c.hash &&
+                (lossy ? c.size >= 256000 : (c.sqhash && c.sqsize >= 1000000)))
             .sort((a, b) => a.pay - b.pay);
     }
     async register() {
@@ -165,28 +193,44 @@ class Kugou {
         this.id.dfid = dfid; this.saveId();
         return dfid;
     }
-    async links(cand) {
+    async links(cand, mode, retried) {
         const dfid = await this.register();
         const time = Math.floor(Date.now() / 1000);
+        const hash = mode === '320' ? cand.hash320 : (mode === '128' ? cand.hash : (cand.sqhash || cand.hash));
         const params = { dfid, mid: this.mid, uuid: '-', appid: '3116', clientver: '11440',
-            clienttime: String(time), album_id: cand.albumId, area_code: '1', hash: cand.sqhash || cand.hash,
-            ssa_flag: 'is_fromtrack', version: '11436', page_id: '967177915', quality: 'flac',
+            clienttime: String(time), album_id: cand.albumId, area_code: '1',
+            hash,
+            ssa_flag: 'is_fromtrack', version: '11436', page_id: '967177915',
+            quality: mode || 'flac',
             album_audio_id: cand.albumAudioId, behavior: 'play', pid: '411', cmd: '26',
             pidversion: '3001', IsFreePart: '0', ppage_id: '356753938,823673182,967485191',
             cdnBackup: '1', kcard: '0', module: '',
-            key: md5hex((cand.sqhash || cand.hash) + '185672dd44712f60bb1736df5a377e82' + '3116' + this.mid + '0') };
+            key: md5hex(hash + '185672dd44712f60bb1736df5a377e82' + '3116' + this.mid + '0') };
         params.signature = kgSign(params, '');
         const root = obj(await this.up.json('https://gateway.kugou.com/v5/url?' + qs(params),
             { headers: this.headers(dfid, time, { 'x-router': 'trackercdn.kugou.com' }) }));
-        if (num(root.status) !== 1 || str(root.extName).toLowerCase() !== 'flac') return [];
+        const want = !mode || mode === 'flac' ? 'flac' : 'mp3';
+        if (num(root.status) !== 1) {
+            // Cached dfid may have been invalidated: re-register once.
+            if (!retried) { this.id.dfid = ''; this.saveId(); return this.links(cand, mode, true); }
+            return [];
+        }
+        if (str(root.extName).toLowerCase() !== want) return [];
         return arr(root.url).map(str).filter(Boolean);
+    }
+    async linksLossy(cand) {
+        if (cand.hash320) {
+            const hi = await this.links(cand, '320');
+            if (hi.length) return hi;
+        }
+        return this.links(cand, '128');
     }
 }
 
 /* ---------------- Kuwo ---------------- */
 class Kuwo {
     constructor(uplink) { this.up = uplink; }
-    async search(keyword) {
+    async search(keyword, lossy) {
         const url = 'https://search.kuwo.cn/r.s?' + qs({ client: 'kt', all: keyword, pn: 0, rn: 30,
             uid: '221260053', ver: 'kwplayer_ar_99.99.99.99', vipver: 1, ft: 'music', cluster: 0,
             strategy: 2012, encoding: 'utf8', rformat: 'json', vermerge: 1, mobi: 1,
@@ -198,20 +242,22 @@ class Kuwo {
             return { source: '酷我', title: str(o.NAME) || str(o.SONGNAME),
                 artist: str(o.ARTIST).replace(/\\u0026/g, '&'), duration: num(o.DURATION),
                 rid, minfo: str(o.MINFO) || str(o.N_MINFO) };
-        }).filter(c => c.title && c.rid && c.minfo.indexOf('format:flac') >= 0);
+        }).filter(c => c.title && c.rid && (lossy || c.minfo.indexOf('format:flac') >= 0));
     }
-    async links(cand) {
+    async links(cand) { return this.linksBr(cand, ['2000kflac', '4000kflac'], 'flac'); }
+    async linksLossy(cand) { return this.linksBr(cand, ['320kmp3', '128kmp3'], 'mp3'); }
+    async linksBr(cand, brs, format) {
         const user = 'C_APK_guanwang_' + Date.now() + '000000' + Math.floor(Math.random() * 1000000);
         const out = [];
-        for (const br of ['2000kflac', '4000kflac']) {
+        for (const br of brs) {
             const url = 'https://changenotice.kuwo.cn/mobi.s?' + qs({ f: 'web',
                 source: 'kwplayer_ar_9.2.2.1', from: 'PC', type: 'convert_url_with_sign',
                 surl: 1, br, rid: cand.rid, user });
             const data = obj(obj(await this.up.json(url)).data);
             // VIP songs silently degrade to a placeholder MP3: reject it here,
             // verifyFlac would reject the bytes anyway.
-            if (str(data.format).toLowerCase() !== 'flac') continue;
-            if (num(data.bitrate) < 1000) continue;
+            if (str(data.format).toLowerCase() !== format) continue;
+            if (num(data.bitrate) < (format === 'flac' ? 1000 : 64)) continue;
             if (data.rid !== undefined && str(data.rid) !== cand.rid) continue;
             if (cand.duration > 0 && num(data.duration) > 0 &&
                 Math.abs(num(data.duration) - cand.duration) > 2) continue;
@@ -227,7 +273,7 @@ const MIGU_HEADERS = { appid: 'h5', channel: '014X031', subchannel: '014X031',
     platform: 'H5', ua: 'Android_migu', version: '6.8.8', referer: 'https://music.migu.cn/' };
 class Migu {
     constructor(uplink) { this.up = uplink; }
-    async search(keyword) {
+    async search(keyword, lossy) {
         const url = 'https://app.u.nf.migu.cn/pc/resource/song/item/search/v1.0?' +
             qs({ text: keyword, pageNo: 1, pageSize: 20 });
         const root = await this.up.json(url, { headers: MIGU_HEADERS });
@@ -239,7 +285,7 @@ class Migu {
                 artist: singers.join('、') || str(o.songName), duration: num(o.duration),
                 resourceType: str(o.resourceType) || '2', copyrightId: str(o.copyrightId),
                 contentId: str(o.contentId), lossless: formats.indexOf('SQ') >= 0 || formats.indexOf('ZQ24') >= 0 };
-        }).filter(c => c.title && c.lossless && c.contentId);
+        }).filter(c => c.title && c.contentId && (lossy || c.lossless));
     }
     async links(cand) {
         const url = 'https://app.c.nf.migu.cn/MIGUM3.0/strategy/pc/listen/v1.0?' + qs({
@@ -256,6 +302,17 @@ class Migu {
         return [base + '/' + dir + '/flac_24bit/' + m[1] + '.flac',
                 base + '/' + dir + '/flac/' + m[1] + '.flac'];
     }
+    async linksLossy(cand) {
+        for (const toneFlag of ['HQ', 'PQ']) {
+            const url = 'https://app.c.nf.migu.cn/MIGUM3.0/strategy/pc/listen/v1.0?' + qs({
+                resourceType: cand.resourceType, copyrightId: cand.copyrightId,
+                contentId: cand.contentId, toneFlag });
+            const data = obj(obj(await this.up.json(url, { headers: MIGU_HEADERS })).data);
+            const link = str(data.url);
+            if (/\.mp3(\?|$)/i.test(link)) return [link];
+        }
+        return [];
+    }
 }
 
 /* ---------------- chain ---------------- */
@@ -268,10 +325,10 @@ class Sources {
         this.byName = { '酷狗': this.kugou, '酷我': this.kuwo, '咪咕': this.migu };
     }
     /** Search all three; merged, de-duplicated by title+artist+duration. */
-    async search(keyword) {
+    async search(keyword, lossy) {
         const names = ['酷狗', '酷我', '咪咕'];
         const settled = await Promise.all(names.map(async name => {
-            try { return await this.byName[name].search(keyword); }
+            try { return await this.byName[name].search(keyword, lossy); }
             catch (e) { this.log.warn('[lossless] ' + name + ' search: ' + (e.message || e)); return []; }
         }));
         const seen = new Map(), out = [];
@@ -288,32 +345,39 @@ class Sources {
      * same song from the other sources. Only bytes passing verifyFlac count.
      * onProgress(sourceName, got, total). Resolves { source, bits, rate, bytes }.
      */
-    async download(cand, destFile, onProgress) {
+    async download(cand, destFile, onProgress, lossy) {
         const tries = [cand].concat(cand.also || []);
-        let lastError = '没有无损';
+        let lastError = lossy ? '没有有损音源' : '没有无损';
         for (const c of tries) {
             let links = [];
-            try { links = await this.byName[c.source].links(c); }
+            try { links = lossy ? await this.byName[c.source].linksLossy(c)
+                                : await this.byName[c.source].links(c); }
             catch (e) { lastError = c.source + '：' + (e.message || e); continue; }
             for (const link of links) {
                 const part = destFile + '.part';
+                let ws = null;
                 try {
-                    const ws = fs.createWriteStream(part);
+                    ws = fs.createWriteStream(part);
                     const done = new Promise((resolve, reject) => {
                         ws.on('finish', resolve); ws.on('error', reject);
                     });
+                    done.catch(() => {}); // awaited below; guard the throw-before-await path
                     const headers = c.source === '咪咕' ? MIGU_HEADERS : {};
                     const r = await this.up.request(link, { headers, streamTo: ws,
                         timeoutMs: 120000, maxBody: 300 * 1024 * 1024,
                         onProgress: (got, total) => onProgress && onProgress(c.source, got, total) });
                     ws.end(); await done;
                     if (r.status < 200 || r.status >= 300) throw new Error('HTTP ' + r.status);
-                    const info = verifyFlacFile(part, c.duration || cand.duration);
-                    if (!info) throw new Error('不是真无损');
+                    const info = lossy ? verifyLossyFile(part, c.duration || cand.duration)
+                                       : verifyFlacFile(part, c.duration || cand.duration);
+                    if (!info) throw new Error(lossy ? '不是完整歌曲' : '不是真无损');
                     fs.renameSync(part, destFile);
-                    return { source: c.source, bits: info.bits, rate: info.rate, bytes: r.bytes };
+                    return { source: c.source, bits: info.bits, rate: info.rate, seconds: info.seconds,
+                        bytes: fs.statSync(destFile).size,
+                        kind: lossy ? 'lossy' : 'flac' };
                 } catch (e) {
                     lastError = c.source + '：' + (e.message || e);
+                    if (ws) try { ws.destroy(); } catch (_) {}
                     try { fs.unlinkSync(part); } catch (_) {}
                 }
             }
@@ -322,4 +386,5 @@ class Sources {
     }
 }
 
-module.exports = { Sources, verifyFlacHead, verifyFlacFile, fits, matchKey, MIGU_HEADERS };
+module.exports = { Sources, verifyFlacHead, verifyFlacFile, verifyLossyHead, verifyLossyFile,
+    fits, matchKey, MIGU_HEADERS };

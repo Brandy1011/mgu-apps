@@ -55,6 +55,8 @@ mgu.run({
         let notice = '', noticeUntil = 0, busy = '';
         let download = null;          // { title, source, got, total }
         let fallback = null;          // Spotify track with no lossless: phone deep-link
+        let nowKind = 'flac';         // what is actually playing: flac | lossy
+        let lastError = '';           // stays on screen until a play succeeds
         let listPage = 0;
         const say = text => { notice = text; noticeUntil = Date.now() + 8000; };
 
@@ -64,14 +66,17 @@ mgu.run({
         try { cacheIndex = JSON.parse(fs.readFileSync(indexFile, 'utf8')) || []; } catch (_) {}
         const saveIndex = () => { try { fs.writeFileSync(indexFile, JSON.stringify(cacheIndex)); } catch (_) {} };
         const cacheKey = item => matchKey(item.title) + '|' + matchKey(item.artist);
-        function cacheFind(item) {
-            const hit = cacheIndex.find(e => e.key === cacheKey(item));
+        function cacheFind(item, kind) {
+            const hit = cacheIndex.find(e => e.key === cacheKey(item) &&
+                (e.kind || 'flac') === (kind || 'flac'));
             if (hit && fs.existsSync(path.join(cacheDir, hit.file))) return hit;
             return null;
         }
         function cacheAdd(item, file, info) {
-            cacheIndex = cacheIndex.filter(e => e.key !== cacheKey(item));
-            cacheIndex.push({ key: cacheKey(item), title: item.title, artist: item.artist,
+            const kind = info.kind || 'flac';
+            cacheIndex = cacheIndex.filter(e => !(e.key === cacheKey(item) &&
+                (e.kind || 'flac') === kind));
+            cacheIndex.push({ key: cacheKey(item), kind, title: item.title, artist: item.artist,
                 duration: item.duration, file: path.basename(file), bytes: info.bytes,
                 source: info.source, bits: info.bits, rate: info.rate, at: Date.now() });
             // evict oldest beyond the cap, never the playing track
@@ -136,49 +141,74 @@ mgu.run({
             const token = ++playToken;
             currentIdx = idx;
             let item = queue[idx];
+            lastError = '';
+            // Download (or reuse cache) and play one kind; throws on failure.
+            async function tryKind(kind, cand) {
+                let hit = cacheFind(cand, kind);
+                if (!hit) {
+                    busy = (kind === 'lossy' ? '正在下载有损：' : '正在下载无损：') + cand.title;
+                    const file = path.join(cacheDir,
+                        crypto.createHash('md5').update(cacheKey(cand)).digest('hex') +
+                        (kind === 'lossy' ? '.mp3' : '.flac'));
+                    const info = await sources.download(cand, file, (source, got, total) => {
+                        download = { title: cand.title, source, got, total };
+                    }, kind === 'lossy');
+                    download = null;
+                    if (token !== playToken) throw new Error('已切歌');
+                    cacheAdd(cand, file, info);
+                    hit = cacheFind(cand, kind);
+                    say('已下载 ' + info.source + (kind === 'lossy' ? ' 有损 ' :
+                        ' FLAC ' + info.bits + 'bit/' + (info.rate / 1000) + 'kHz ') + mb(info.bytes));
+                }
+                busy = '正在播放：' + cand.title;
+                await player.play(path.join(cacheDir, hit.file), cand.duration || hit.duration);
+                nowKind = kind;
+                item.source = hit.source || cand.source;
+            }
             try {
+                let cand = item;
                 if (item.spotify && !item.hash && !item.rid && !item.contentId) {
                     busy = '正在找无损：' + item.title;
-                    const cand = await resolveSpotify(item);
+                    cand = await resolveSpotify(item);
                     if (token !== playToken) return;
-                    if (!cand) {
-                        // No true FLAC: fall back to Spotify lossy on the phone
-                        // (full song via Spotify app -> CarPlay). The car cannot
-                        // open the phone app, so the companion page shows a
-                        // one-tap button; librespot/Web SDK do not fit the
-                        // head unit (binary size, OAuth redirect, iOS Safari).
-                        fallback = item;
-                        say('没有无损，手机扫码页点「Spotify 兜底播放」');
-                        busy = '';
-                        updateButtons();
-                        return;
+                    if (cand) item = queue[idx] = cand;
+                }
+                let flacError = null;
+                if (cand) {
+                    try { await tryKind('flac', cand); }
+                    catch (e) {
+                        if (token !== playToken) return;
+                        flacError = e;
+                        log.warn('[lossless] flac: ' + (e.message || e));
                     }
-                    item = queue[idx] = cand;
                 }
-                let hit = cacheFind(item);
-                if (!hit) {
-                    busy = '正在下载无损：' + item.title;
-                    const file = path.join(cacheDir,
-                        crypto.createHash('md5').update(cacheKey(item)).digest('hex') + '.flac');
-                    const info = await sources.download(item, file, (source, got, total) => {
-                        download = { title: item.title, source, got, total };
-                    });
-                    download = null;
-                    if (token !== playToken) return;
-                    cacheAdd(item, file, info);
-                    hit = cacheFind(item);
-                    say('已下载 ' + info.source + ' FLAC ' + info.bits + 'bit/' +
-                        (info.rate / 1000) + 'kHz ' + mb(info.bytes));
+                if (!player.playing) {
+                    // No true FLAC playable (VIP / no link / player silent):
+                    // domestic ordinary quality in the car, not silence.
+                    try {
+                        if (cand && (cand.hash || cand.rid || cand.contentId)) {
+                            await tryKind('lossy', cand);
+                        } else throw new Error('没有无损');
+                    } catch (e1) {
+                        if (token !== playToken) return;
+                        busy = '正在找有损：' + item.title;
+                        const found = await sources.search(item.title + ' ' + item.artist, true);
+                        const lc = found.find(c => fits(c, item.title, item.artist, item.duration));
+                        if (!lc) throw flacError || e1;
+                        await tryKind('lossy', lc);
+                    }
+                    if (nowKind === 'lossy') say('没有无损，已走国内有损');
                 }
-                fallback = null;
-                busy = '正在播放：' + item.title;
-                await player.play(path.join(cacheDir, hit.file), item.duration || hit.duration);
                 if (token !== playToken) return;
-                busy = '';
+                fallback = null; busy = ''; lastError = '';
                 prefetchNext();
             } catch (e) {
                 download = null; busy = '';
-                if (token === playToken) say('播放失败：' + (e.message || e));
+                if (token === playToken) {
+                    lastError = '播放失败：' + (e.message || e);
+                    say(lastError);
+                    if (item.spotify) fallback = item;
+                }
                 log.warn('[lossless] play: ' + (e.message || e));
             }
             updateButtons();
@@ -333,10 +363,10 @@ mgu.run({
         }
         function listItems() {
             if (mode === 'QUEUE') return queue.map((q, i) => ({ item: q, queueIdx: i,
-                right: i === currentIdx ? (player.playing ? '播放中' : '已暂停') : (cacheFind(q) ? '已缓存' : '') }));
+                right: i === currentIdx ? (player.playing ? '播放中' : player.paused ? '已暂停' : lastError || '') : (cacheFind(q) ? '已缓存' : '') }));
             if (mode === 'CACHE') return cacheIndex.slice().reverse().map(e => ({
                 item: { title: e.title, artist: e.artist, duration: e.duration, source: e.source },
-                right: e.bits + 'bit ' + mb(e.bytes || 0) }));
+                right: ((e.kind || 'flac') === 'lossy' ? '有损 ' : e.bits + 'bit ') + mb(e.bytes || 0) }));
             if (mode === 'SPOTIFY') return spotify.tracks.map(t => ({ item: t,
                 right: cacheFind(t) ? '已缓存' : 'Spotify' }));
             return results.map(r => ({ item: r, right: cacheFind(r) ? '已缓存' : r.source }));
@@ -430,7 +460,7 @@ mgu.run({
                     x, 24 + size + 74, 20, DIM);
                 if (now) {
                     pxRound(s, x, 24 + size + 92, 118, 34, 17, fallback ? CARD : GREEN);
-                    font.draw(s, 'regular', fallback ? 'Spotify 兜底' : 'FLAC 无损', x + 59,
+                    font.draw(s, 'regular', fallback ? 'Spotify 兜底' : nowKind === 'lossy' ? '有损' : 'FLAC 无损', x + 59,
                         24 + size + 115, 18, fallback ? TEXT : '#000000', { align: 'center' });
                     if (now.source) font.draw(s, 'regular', now.source, x + 132, 24 + size + 115, 18, DIM);
                 }
@@ -510,10 +540,10 @@ mgu.run({
                 const badge = busy || (download ? '下载 ' + download.source + ' ' +
                     (download.total ? Math.floor(download.got * 100 / download.total) + '%' : mb(download.got)) : '');
                 const status = badge || (notice && Date.now() < noticeUntil ? notice :
-                    now ? (player.playing ? '播放中' : '已暂停') : '');
+                    now ? (player.playing ? '播放中' : player.paused ? '已暂停' : lastError) : lastError);
                 const items = page === 'LIST' ? listItems() : [];
                 const key = [page, mode, listPage, items.length, currentIdx, player.playing,
-                    now ? now.title + now.artist : '', fallback ? 'fb' : '',
+                    now ? now.title + now.artist : '', fallback ? 'fb' : '', nowKind, lastError,
                     Math.floor(player.positionSec()), badge, status, uplink.status(),
                     companion.link() || '', companion.error || '',
                     items.slice(listPage * ROWS, listPage * ROWS + ROWS)

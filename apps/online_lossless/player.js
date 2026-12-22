@@ -88,7 +88,7 @@ class Player {
     stage(file) {
         const dir = fs.mkdtempSync(path.join(this.tmp, 'online-lossless-'));
         fs.chmodSync(dir, 0o755);
-        const target = path.join(dir, 'track.flac');
+        const target = path.join(dir, 'track' + (path.extname(file) || '.flac'));
         fs.copyFileSync(file, target);
         fs.chmodSync(target, 0o644);
         return { dir, target };
@@ -150,7 +150,10 @@ class Player {
             for (let t = 0; t < 3000 && !this.playerError && !proof; t += 500) {
                 await delay(500);
                 const now = await this.playerTime();
-                if (now !== null && last !== null && now > last) proof = true;
+                // elapsed is ms; a clock already at the end means the item
+                // ran through with no audio route, not that it is playing
+                const endMs = this.current.durationSec > 0 ? this.current.durationSec * 1000 : Infinity;
+                if (now !== null && last !== null && now > last && now < endMs) proof = true;
                 if (!proof && t === 500) await this.button('PLAY');
                 last = now;
             }
@@ -163,7 +166,12 @@ class Player {
             await this.stop(false);
             throw new Error('宝马播放器报错：' + why);
         }
-        if (!proof) this.log.warn('[lossless] player clock not seen moving; leaving it playing');
+        if (!proof) {
+            // Silent with a still clock is a failure, not playback: say so
+            // so the caller can fall back instead of showing 播放中.
+            await this.stop(false);
+            throw new Error('宝马播放器没出声（时钟不动）');
+        }
         this.watch();
         return proof;
     }
