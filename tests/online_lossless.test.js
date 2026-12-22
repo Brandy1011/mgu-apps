@@ -8,6 +8,7 @@ const { verifyFlacHead, fits, matchKey, Sources } = require('../apps/online_loss
 const { publicIpv4 } = require('../apps/online_lossless/uplink');
 const { Companion, privateAddress } = require('../apps/online_lossless/companion');
 const { playlistId, parseEmbed } = require('../apps/online_lossless/spotify');
+const coverLib = require('../apps/online_lossless/cover');
 
 // FLAC head: 16bit/44.1kHz, 173 s
 function flacHead(bits, rate, seconds) {
@@ -108,6 +109,41 @@ function req(method, p, body) {
         fs.unlinkSync(path.join(kgDir, 'kugou-id.json'));
         fs.rmdirSync(kgDir);
     }
+    // cover: Kuwo pic.web text URL followed; FLAC/MP3 retag embeds
+    // title/artist/album + picture, audio bytes untouched (cluster widget)
+    const jpeg = Buffer.concat([Buffer.from([0xff,0xd8,0xff,0xe0,0,16]),
+        Buffer.alloc(14), Buffer.from([0xff,0xc0,0,17,8,1,0x90,1,0x90,3]),
+        Buffer.alloc(9), Buffer.alloc(3000, 7), Buffer.from([0xff,0xd9])]);
+    assert.strictEqual(coverLib.imageKind(jpeg), 'image/jpeg');
+    assert.deepStrictEqual(coverLib.imageSize(jpeg, 'image/jpeg'), { w: 400, h: 400 });
+    assert.strictEqual(coverLib.imageKind(Buffer.from('RIFFxxxxWEBP')), null, 'webp rejected');
+    const coverUp = { request: async url => ({ status: 200, headers: {},
+        body: url.indexOf('pic.web') >= 0 ? Buffer.from('https://img.example/cover.jpg') : jpeg }) };
+    const gotCover = await coverLib.fetchCover(coverUp,
+        { cover: 'https://artistpicserver.kuwo.cn/pic.web?rid=1' }, console);
+    assert.ok(gotCover && gotCover.mime === 'image/jpeg', 'kuwo text cover followed');
+    const tagDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lossless-tag-'));
+    const audio = Buffer.alloc(5000, 0x5a);
+    const flacFile = path.join(tagDir, 't.flac');
+    const streaminfo = Buffer.alloc(34);
+    fs.writeFileSync(flacFile, Buffer.concat([Buffer.from('fLaC'),
+        Buffer.from([0x80, 0, 0, 34]), streaminfo, audio]));
+    await coverLib.retag(flacFile, { title: '江南', artist: '林俊杰', album: '第二天堂' }, gotCover);
+    const tagged = fs.readFileSync(flacFile);
+    assert.ok(tagged.slice(tagged.length - audio.length).equals(audio), 'flac audio untouched');
+    const head = coverLib.readFlacHead(flacFile);
+    assert.deepStrictEqual(head.blocks.map(b => b.type), [0, 4, 6], 'comment+picture blocks');
+    assert.ok(head.blocks[1].body.toString('utf8').indexOf('TITLE=江南') >= 0);
+    assert.ok(head.blocks[2].body.indexOf(jpeg) >= 0, 'picture embedded');
+    const mp3File = path.join(tagDir, 't.mp3');
+    fs.writeFileSync(mp3File, Buffer.concat([Buffer.from([0xff, 0xfb]), audio]));
+    await coverLib.retag(mp3File, { title: '江南', artist: '林俊杰', album: '' }, gotCover);
+    const mp3 = fs.readFileSync(mp3File);
+    assert.strictEqual(mp3.toString('ascii', 0, 3), 'ID3');
+    assert.ok(mp3.indexOf('APIC') >= 0 && mp3.indexOf(jpeg) >= 0, 'mp3 APIC embedded');
+    assert.ok(mp3.slice(mp3.length - audio.length).equals(audio), 'mp3 audio untouched');
+    fs.readdirSync(tagDir).forEach(f => fs.unlinkSync(path.join(tagDir, f)));
+    fs.rmdirSync(tagDir);
     await new Promise(r => setTimeout(r, 200));
     const health = await req('GET', '/.mgu-lossless-health');
     assert.strictEqual(health.status, 200);

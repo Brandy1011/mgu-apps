@@ -150,7 +150,9 @@ class Kugou {
         }
         return pool.map(it => {
             const o = obj(it);
+            const cover = str(obj(o.trans_param).union_cover).replace('{size}', '400');
             return { source: '酷狗', title: str(o.songname), artist: str(o.singername),
+                album: str(o.album_name), cover: cover.indexOf('http') === 0 ? cover : '',
                 duration: num(o.duration), hash: str(o.hash).toLowerCase(),
                 hash320: str(o['320hash']).toLowerCase(), size: num(o.filesize),
                 sqhash: str(o.sqhash).toLowerCase(), sqsize: num(o.sqfilesize), pay: num(o.pay_type_sq),
@@ -273,6 +275,8 @@ class Kuwo {
             const rid = str(o.DC_TARGETID) || str(o.MUSICRID).replace(/^MUSIC_/, '');
             return { source: '酷我', title: str(o.NAME) || str(o.SONGNAME),
                 artist: str(o.ARTIST).replace(/\\u0026/g, '&'), duration: num(o.DURATION),
+                album: str(o.ALBUM),
+                cover: rid ? 'https://artistpicserver.kuwo.cn/pic.web?corp=kuwo&type=rid_pic&pictype=500&size=500&rid=' + rid : '',
                 rid, minfo: str(o.MINFO) || str(o.N_MINFO) };
         }).filter(c => c.title && c.rid && (lossy || c.minfo.indexOf('format:flac') >= 0));
     }
@@ -313,7 +317,9 @@ class Migu {
             const o = obj(it);
             const formats = arr(o.audioFormats).map(f => str(obj(f).formatType));
             const singers = arr(o.singerList).map(s => str(obj(s).name)).filter(Boolean);
-            return { source: '咪咕', title: str(o.songName),
+            const img = str(o.img2) || str(o.img1) || str(o.img3);
+            return { source: '咪咕', title: str(o.songName), album: str(o.album),
+                cover: img ? (img[0] === '/' ? 'https://d.musicapp.migu.cn' + img : img) : '',
                 artist: singers.join('、') || str(o.songName), duration: num(o.duration),
                 resourceType: str(o.resourceType) || '2', copyrightId: str(o.copyrightId),
                 contentId: str(o.contentId), lossless: formats.indexOf('SQ') >= 0 || formats.indexOf('ZQ24') >= 0 };

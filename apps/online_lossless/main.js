@@ -19,6 +19,8 @@ const { Sources, matchKey, fits } = require('./sources');
 const { fetchPlaylist } = require('./spotify');
 const { Player } = require('./player');
 const { Companion } = require('./companion');
+const coverLib = require('./cover');
+const decodeJpeg = require('./jpeg');
 
 const W = 1600, H = 520;
 const IMG_LEFT = 23421, IMG_RIGHT = 23422; // frame uploaded in two halves:
@@ -77,6 +79,7 @@ mgu.run({
             cacheIndex = cacheIndex.filter(e => !(e.key === cacheKey(item) &&
                 (e.kind || 'flac') === kind));
             cacheIndex.push({ key: cacheKey(item), kind, title: item.title, artist: item.artist,
+                album: item.album || '', cover: item.cover || '',
                 duration: item.duration, file: path.basename(file), bytes: info.bytes,
                 source: info.source, bits: info.bits, rate: info.rate, at: Date.now() });
             // evict oldest beyond the cap, never the playing track
@@ -160,6 +163,10 @@ mgu.run({
                     say('已下载 ' + info.source + (kind === 'lossy' ? ' 有损 ' :
                         ' FLAC ' + info.bits + 'bit/' + (info.rate / 1000) + 'kHz ') + mb(info.bytes));
                 }
+                busy = '正在准备封面：' + cand.title;
+                try { await ensureTagged(cand, hit); }
+                catch (e) { log.warn('[lossless] tag: ' + (e.message || e)); }
+                if (token !== playToken) throw new Error('已切歌');
                 busy = '正在播放：' + cand.title;
                 await player.play(path.join(cacheDir, hit.file), cand.duration || hit.duration);
                 nowKind = kind;
@@ -213,6 +220,78 @@ mgu.run({
             }
             updateButtons();
         }
+        /* ---------- cover/tags for the cluster + shared lyrics state ----------
+         * Cluster widget reads tags + embedded picture from the file;
+         * cluster lyrics reads /tmp/mgu-nowplaying.json (same contract as
+         * car Spotify). Without these the cluster showed a placeholder
+         * cover and no lyrics while this app played. */
+        let currentCover = null; // { key, img:{width,height,data} }
+        async function ensureTagged(cand, hit) {
+            const file = path.join(cacheDir, hit.file);
+            const coverFile = path.join(cacheDir,
+                crypto.createHash('md5').update(cacheKey(cand)).digest('hex') + '.cover');
+            let cover = null;
+            try {
+                const buf = fs.readFileSync(coverFile);
+                const mime = coverLib.imageKind(buf);
+                if (mime) cover = { buf, mime };
+            } catch (_) {}
+            if (!cover) {
+                let src = cand;
+                if (!coverLib.coverUrls(src).length && !hit.tagged) {
+                    const found = await sources.search(cand.title + ' ' + cand.artist, true)
+                        .catch(() => []);
+                    src = found.find(c => fits(c, cand.title, cand.artist, cand.duration)) || cand;
+                    if (src.album && !cand.album) cand.album = src.album;
+                }
+                cover = await coverLib.fetchCover(uplink, src, log);
+                if (cover) try { fs.writeFileSync(coverFile, cover.buf); } catch (_) {}
+            }
+            if (cover && cover.mime === 'image/jpeg' &&
+                (!currentCover || currentCover.key !== cacheKey(cand))) {
+                try {
+                    const img = decodeJpeg(cover.buf, { formatAsRGBA: true });
+                    if (img && img.width > 0 && img.width <= 1024 && img.height <= 1024)
+                        currentCover = { key: cacheKey(cand), img };
+                } catch (e) { log.warn('[lossless] cover decode: ' + (e.message || e)); }
+            }
+            if (!hit.meta || (cover && !hit.tagged)) {
+                await coverLib.retag(file,
+                    { title: cand.title, artist: cand.artist, album: cand.album || hit.album || '' },
+                    cover);
+                hit.meta = 1;
+                if (cover) hit.tagged = 1;
+                if (cand.album) hit.album = cand.album;
+                saveIndex();
+            }
+        }
+        const SHARED = '/tmp/mgu-nowplaying.json';
+        function clearShared() {
+            try {
+                const sh = JSON.parse(fs.readFileSync(SHARED, 'utf8'));
+                if (sh && sh.source === 'online-lossless') fs.unlinkSync(SHARED);
+            } catch (_) {}
+        }
+        let sharing = false;
+        setInterval(async () => {
+            if (sharing) return;
+            const now = currentIdx >= 0 ? queue[currentIdx] : null;
+            if (!now || (!player.playing && !player.paused)) { clearShared(); return; }
+            sharing = true;
+            try {
+                const elapsed = await player.playerTime();
+                const progressMs = elapsed !== null && elapsed >= 0 ?
+                    Math.round(elapsed) : Math.round(player.positionSec() * 1000);
+                fs.writeFileSync(SHARED + '.tmp', JSON.stringify({
+                    source: 'online-lossless', id: cacheKey(now),
+                    title: now.title || '', artist: now.artist || '',
+                    album: now.album || '',
+                    durationMs: Math.round((now.duration || 0) * 1000),
+                    progressMs, playing: !!player.playing, at: Date.now(),
+                }));
+                fs.renameSync(SHARED + '.tmp', SHARED);
+            } catch (_) {} finally { sharing = false; }
+        }, 1000);
         let prefetching = false;
         async function prefetchNext() {
             const next = queue[currentIdx + 1];
@@ -228,6 +307,7 @@ mgu.run({
             prefetching = false;
         }
         player.onEnded = err => {
+            clearShared();
             if (err) say(err.message);
             if (currentIdx + 1 < queue.length) playAt(currentIdx + 1);
             else { currentIdx = -1; updateButtons(); }
@@ -291,7 +371,7 @@ mgu.run({
             listPage = 0; page = 'LIST'; updateButtons();
         });
         updateButtons();
-        process.once('exit', () => { companion.stop(); player.stop(true); });
+        process.once('exit', () => { clearShared(); companion.stop(); player.stop(true); });
 
         /* ---------- drawing (Spotify-style, pixel frame) ----------
          * The kit CJK atlas misses many characters (搜索/队列/歌单 render as ?),
@@ -361,11 +441,30 @@ mgu.run({
             const ch = font.supported(String(title || '无')).text.slice(0, 1) || '无';
             font.draw(s, 'regular', ch, x + size / 2, y + size * 0.72, size * 0.52, '#ffffff', { align: 'center' });
         }
+        function coverImage(s, x, y, size, title) {
+            const now = currentIdx >= 0 ? queue[currentIdx] : null;
+            if (!currentCover || !now || currentCover.key !== cacheKey(now) ||
+                !title || title !== now.title) return false;
+            const img = currentCover.img;
+            const side = Math.min(img.width, img.height);
+            const ox = Math.floor((img.width - side) / 2), oy = Math.floor((img.height - side) / 2);
+            for (let py = 0; py < size; py++) {
+                const sy = oy + Math.floor(py * side / size);
+                for (let pxX = 0; pxX < size; pxX++) {
+                    const sx = ox + Math.floor(pxX * side / size);
+                    const si = (sy * img.width + sx) * 4;
+                    const di = ((y + py) * s.w + x + pxX) * 4;
+                    s.d[di] = img.data[si]; s.d[di + 1] = img.data[si + 1];
+                    s.d[di + 2] = img.data[si + 2]; s.d[di + 3] = 255;
+                }
+            }
+            return true;
+        }
         function listItems() {
             if (mode === 'QUEUE') return queue.map((q, i) => ({ item: q, queueIdx: i,
                 right: i === currentIdx ? (player.playing ? '播放中' : player.paused ? '已暂停' : lastError || '') : (cacheFind(q) ? '已缓存' : '') }));
             if (mode === 'CACHE') return cacheIndex.slice().reverse().map(e => ({
-                item: { title: e.title, artist: e.artist, duration: e.duration, source: e.source },
+                item: { title: e.title, artist: e.artist, album: e.album || '', cover: e.cover || '', duration: e.duration, source: e.source },
                 right: ((e.kind || 'flac') === 'lossy' ? '有损 ' : e.bits + 'bit ') + mb(e.bytes || 0) }));
             if (mode === 'SPOTIFY') return spotify.tracks.map(t => ({ item: t,
                 right: cacheFind(t) ? '已缓存' : 'Spotify' }));
@@ -454,7 +553,8 @@ mgu.run({
                 /* now-playing cover panel */
                 px(s, 1168, 0, W - 1168, BAR_Y, PANEL);
                 const x = 1188, size = 264;
-                coverTile(s, x, 24, size, now ? now.title : '无损音乐');
+                if (!coverImage(s, x, 24, size, now ? now.title : ''))
+                    coverTile(s, x, 24, size, now ? now.title : '无损音乐');
                 font.draw(s, 'regular', fitText(now ? now.title : '无损音乐', 27, size), x, 24 + size + 42, 27, TEXT);
                 font.draw(s, 'regular', fitText(now ? now.artist : '搜一首歌，车机里播真无损', 20, size),
                     x, 24 + size + 74, 20, DIM);
@@ -469,7 +569,7 @@ mgu.run({
             px(s, 0, BAR_Y, W, H - BAR_Y, PANEL);
             px(s, 0, BAR_Y, W, 1, '#282828');
             if (now) {
-                coverTile(s, 16, BAR_Y + 12, 52, now.title);
+                if (!coverImage(s, 16, BAR_Y + 12, 52, now.title)) coverTile(s, 16, BAR_Y + 12, 52, now.title);
                 font.draw(s, 'regular', fitText(now.title, 20, 300), 82, BAR_Y + 34, 20, TEXT);
                 font.draw(s, 'regular', fitText(now.artist, 17, 300), 82, BAR_Y + 58, 17, DIM);
             } else {
@@ -544,6 +644,7 @@ mgu.run({
                 const items = page === 'LIST' ? listItems() : [];
                 const key = [page, mode, listPage, items.length, currentIdx, player.playing,
                     now ? now.title + now.artist : '', fallback ? 'fb' : '', nowKind, lastError,
+                    currentCover ? currentCover.key : '',
                     Math.floor(player.positionSec()), badge, status, uplink.status(),
                     companion.link() || '', companion.error || '',
                     items.slice(listPage * ROWS, listPage * ROWS + ROWS)
