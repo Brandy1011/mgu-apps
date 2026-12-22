@@ -1,4 +1,4 @@
-# Ambient Lighting 0.4.8
+# 氛围灯 0.4.801（Ambient Lighting）
 
 iDrive 7 MGU app with one RGB color and brightness control, six favorites, driving-mode previews, and vehicle diagnostics. The native Settings tab includes the duration of the temporary BDC LIN test and the **off-by-default experimental single-NAD test**.
 

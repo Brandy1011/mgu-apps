@@ -165,18 +165,18 @@ test('diagnostic views remain separate and Menu 11 remains offline', async () =>
     ui.tab(3);
     assert(ui.targets().some(target => target.key === 'diagnostics-start'));
     await ui.press('diagnostics-start');
-    assert(ui.drawn().some(line => line.includes('TASU unavailable')));
+    assert(ui.drawn().some(line => line.includes('TASU 不可用')));
     ui.press('diag-bmw');
     assert(ui.drawn().some(line => line.includes('ComfortFunctionIuK')));
     ui.press('diag-lin1');
     await ui.press('read-bdc');
     ui.press('lin-raw');
-    assert(ui.drawn().includes('No response captured'));
+    assert(ui.drawn().includes('未捕获到响应'));
     ui.press('diag-plan');
     ui.press('current-plan');
-    assert(ui.drawn().some(line => line.includes('mapping unverified')));
+    assert(ui.drawn().some(line => line.includes('映射未验证')));
     ui.press('factory-plan');
-    assert(ui.drawn().some(line => line.includes('Factory profile')));
+    assert(ui.drawn().some(line => line.includes('原厂配置')));
     assert.equal(ui.saves(), 0);
 });
 
@@ -186,7 +186,7 @@ test('live log scrolls by targets, touch and renderer controller hook; QR export
         ui.tab(3);
         for (let i = 0; i < 12; i++) await ui.press('diagnostics-start');
         ui.tab(4);
-        const footer = () => ui.drawn().find(line => line.includes('lines') && line.includes('Swipe'));
+        const footer = () => ui.drawn().find(line => line.includes('行') && line.includes('滑动'));
         const latest = footer();
         ui.press('BTN_LOG_UP');
         const older = footer();
@@ -226,5 +226,5 @@ test('BMW original slots use their own diagnostic screen and only manual SOME/IP
     ui.feeds.statusAmbientLightInteriorColour({
         statusMenuAmbientePanoramicRoofInteriorLighting: 'FARBAUSWAHL_2',
     });
-    assert(ui.drawn().some(line => line.includes('BMW slot 2')));
+    assert(ui.drawn().some(line => line.includes('BMW 槽位 2')));
 });

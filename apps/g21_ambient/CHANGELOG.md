@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.801
+
+- Simplified Chinese UI (fork localization of upstream 0.4.8); cjk font subset extended with the new glyphs.
+
 ## 0.4.8
 
 - New app icon (same family as the other apps).

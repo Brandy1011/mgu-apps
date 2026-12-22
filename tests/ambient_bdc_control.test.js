@@ -65,7 +65,7 @@ test('NRC 31 blocks another write without trying another ECU/DID', async () => {
     ctl.lastBdcWriteAt -= 3000;
     await go(); await go();
     assert.equal(requests.length, 1);
-    assert.match(ctl.info, /rejected/);
+    assert.match(ctl.info, /拒绝/);
 });
 test('missing visual confirmation or fresh speed-0 blocks vehicle writes', async () => {
     const {ctl, requests} = harness([0x6E, 0xDA, 0x5E]);
@@ -93,10 +93,10 @@ test('experimental mode can select only a fresh valid BDC read slot even with 25
     ctl.setExperimentalLin(true);
     assert.equal(ctl.bdcCandidates.length, 1);
     assert.deepEqual(ctl.bdcCandidates.map(x => [x.bus, x.nad]), [[1, 1]]);
-    assert.match(ctl.bdcGuidance, /not verified/i);
+    assert.match(ctl.bdcGuidance, /未验证/);
     assert.equal(ctl.selectBdcTarget(1, 2), false, 'invalid location excluded');
     assert.equal(ctl.selectBdcTarget(1, 1), true);
-    assert.match(ctl.info, /EXPERIMENTAL/);
+    assert.match(ctl.info, /实验性/);
     await ctl.applyBdc({on: 1, rgb: [22, 33, 44]}, 50, 2, () => true);
     assert.equal(requests.length, 0, 'first press only arms');
     await ctl.applyBdc({on: 1, rgb: [22, 33, 44]}, 50, 2, () => true);

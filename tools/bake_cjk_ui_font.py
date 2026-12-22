@@ -66,7 +66,11 @@ def ui_codepoints(old):
                 "apps/active_sound/engines.js", "apps/active_sound/main.js",
                 "apps/active_sound/vehicle.js", "apps/active_sound/player.js",
                 "apps/active_sound/overlay.js", "apps/active_sound/hu_route.js",
-                "apps/active_sound/carplay_mix.js"):
+                "apps/active_sound/carplay_mix.js",
+                "apps/g21_ambient/app.json", "apps/g21_ambient/main.js",
+                "apps/g21_ambient/hmi.js", "apps/g21_ambient/diag_view.js",
+                "apps/g21_ambient/logic.js", "apps/g21_ambient/safe_diag.js",
+                "apps/g21_ambient/bmw_colors.js"):
         text = open(os.path.join(ROOT, rel), encoding="utf8").read()
         cps.update(ord(c) for c in text if ord(c) >= 0x3000)
     return sorted(cps)

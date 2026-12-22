@@ -207,7 +207,7 @@ mgu.run({
                 const look = profiles.data.follow && profiles.mode(next);
                 if (look) {
                     loadSnapshot(look);
-                    modeNotice = next.toUpperCase() + ' look loaded into the editor.';
+                    modeNotice = ({ sport: '运动', comfort: '舒适', eco: '节能', adaptive: '自适应' }[next] || next) + '模式搭配已载入编辑。';
                 }
             },
         }, ctx.log, { pollMs: 2500 }).catch(e => ctx.log.warn('FES ambient mode: ' + e));
@@ -230,9 +230,9 @@ mgu.run({
                 grid = cachedGrid;
             }
             let notice = ctl.bdcGuidance;
-            if (!ctl.online) notice = 'TASU unavailable · preview only.';
-            else if (ctl.busy) notice = 'Checking vehicle…';
-            else if (ctl.bdcConfirming) notice = 'Confirm BDC test within 8 seconds while stationary.';
+            if (!ctl.online) notice = 'TASU 不可用 · 仅预览。';
+            else if (ctl.busy) notice = '正在检查车辆…';
+            else if (ctl.bdcConfirming) notice = '停车状态下 8 秒内确认 BDC 测试。';
             else if (colorNotice) notice = colorNotice;
             return { color, preset, grid, brightness: brightness(), duration: duration(), notice,
                 confirming: ctl.bdcConfirming, busy: ctl.busy, online: ctl.online,
@@ -247,15 +247,15 @@ mgu.run({
             select(i) { favoriteSelected = i; favoriteNotice = ''; },
             save() {
                 profiles.saveFavorite(favoriteSelected, snapshot());
-                favoriteNotice = 'Favorite ' + (favoriteSelected + 1) + ' saved.';
+                favoriteNotice = '收藏 ' + (favoriteSelected + 1) + ' 已保存。';
             },
             load() {
                 const look = profiles.loadFavorite(favoriteSelected);
-                if (look) { loadSnapshot(look); favoriteNotice = 'Favorite loaded into the editor.'; }
+                if (look) { loadSnapshot(look); favoriteNotice = '收藏已载入编辑。'; }
             },
             remove() {
                 profiles.clearFavorite(favoriteSelected);
-                favoriteNotice = 'Favorite deleted.';
+                favoriteNotice = '收藏已删除。';
             },
         });
         const modesModel = () => ({
@@ -267,20 +267,20 @@ mgu.run({
             select(i) { modeSelected = i; modeNotice = ''; },
             save() {
                 profiles.saveMode(MODES[modeSelected], snapshot());
-                modeNotice = 'Look saved.';
+                modeNotice = '搭配已保存。';
             },
             load() {
                 const look = profiles.mode(MODES[modeSelected]);
-                if (look) { loadSnapshot(look); modeNotice = 'Look loaded into the editor.'; }
+                if (look) { loadSnapshot(look); modeNotice = '搭配已载入编辑。'; }
             },
             remove() {
                 profiles.clearMode(MODES[modeSelected]);
-                modeNotice = 'Look deleted.';
+                modeNotice = '搭配已删除。';
             },
             follow() {
                 const following = profiles.toggleFollow();
                 const look = following && profiles.mode(driveMode);
-                if (look) { loadSnapshot(look); modeNotice = 'Current driving mode loaded into the editor.'; }
+                if (look) { loadSnapshot(look); modeNotice = '当前驾驶模式搭配已载入编辑。'; }
                 else modeNotice = '';
             },
         });
@@ -297,12 +297,12 @@ mgu.run({
         });
         const openExport = format => {
             try {
-                const report = QR.createReport(Object.assign(ctl.report(ctx.spec ? ctx.spec.version : '0.4.8'), { bmwColors: bmw.report() }), format);
+                const report = QR.createReport(Object.assign(ctl.report(ctx.spec ? ctx.spec.version : '0.4.801'), { bmwColors: bmw.report() }), format);
                 logExport = Object.assign(report, {page: 0, matrix: QR.matrix(report.pages[0])});
                 exportError = '';
             } catch (error) {
                 logExport = null;
-                exportError = 'QR export unavailable';
+                exportError = '二维码导出不可用';
                 ctl.log.add('QR ERROR', exportError, 'warning');
             }
         };
@@ -335,7 +335,7 @@ mgu.run({
                     const current = controls.find(item => item.key === fallbackFocus) || controls[0];
                     fallbackFocus = current.key;
                     cv.strokeRoundRect(current.x - 2, current.y - 2, current.w + 4, current.h + 4, 8, 3, t.sel || t.accent);
-                    cv.text('Previous / Next moves focus · Select activates', 800, 516, 18, t.dim, { align: 'center' });
+                    cv.text('上一个 / 下一个移动焦点 · 选择确认', 800, 516, 18, t.dim, { align: 'center' });
                 }
             }
             return ctx.ui.image('MAIN_GFX', cv);

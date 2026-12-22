@@ -1,8 +1,8 @@
 {
   "id": "g21_ambient",
-  "title": "Ambient Lighting",
-  "description": "Choose an ambient-light color and brightness, save looks, and check vehicle compatibility.",
-  "version": "0.4.8",
+  "title": "氛围灯",
+  "description": "选择氛围灯颜色和亮度，保存常用搭配，检查车辆兼容性。",
+  "version": "0.4.801",
   "vendor": "G21 Offline Lab",
   "loggingId": "OAB1",
   "iconGlyph": "RGB",
@@ -20,7 +20,7 @@
       "statusCarSpeed2": "rs"
     },
     "de.bmw.infotainment.drivingexcitement.FES": {
-      "_optional": "Read the driving mode to preview saved RGB profiles; no automatic ECU writes",
+      "_optional": "读取驾驶模式以预览已保存的 RGB 搭配；不会自动写 ECU",
       "statusFESVehicleDynamicSwitchHMI": "rs"
     },
     "de.bmw.infotainment.misc.ComfortFunctionIuK": {
@@ -28,7 +28,7 @@
       "statusAmbientLightInteriorColour": "rs"
     },
     "de.bmw.body.interiorillumination.AmbientLight": {
-      "_optional": "Read-only ambient profile and brightness, availability may vary by vehicle",
+      "_optional": "只读氛围灯配置和亮度，可用性因车而异",
       "currentInteriorLightProfile": "rs",
       "brightnessAmbientLight": "rs"
     }
@@ -37,27 +37,27 @@
     {
       "name": "MAIN",
       "kind": "canvas",
-      "title": "Ambient Lighting",
+      "title": "氛围灯",
       "buttons": [
         [
           "BTN_PAGE",
-          "Next page"
+          "下一页"
         ],
         [
           "BTN_PREV",
-          "Previous"
+          "上一个"
         ],
         [
           "BTN_NEXT",
-          "Next"
+          "下一个"
         ],
         [
           "BTN_ACTION",
-          "Select"
+          "选择"
         ],
         [
           "BTN_SETTINGS",
-          "Settings"
+          "设置"
         ]
       ]
     }
@@ -65,60 +65,60 @@
   "settings": [
     {
       "key": "colorMode",
-      "label": "Color mode",
+      "label": "颜色模式",
       "hidden": true,
       "type": "choice",
       "default": "preset",
       "options": [
         [
           "preset",
-          "Presets"
+          "预设颜色"
         ],
         [
           "custom",
-          "Custom color / picker"
+          "自定义颜色 / 取色"
         ]
       ]
     },
     {
       "key": "presetColor",
-      "label": "Preset color",
+      "label": "预设颜色",
       "hidden": true,
       "type": "choice",
       "default": "0",
       "options": [
         [
           "0",
-          "Warm white"
+          "暖白"
         ],
         [
           "1",
-          "Blue"
+          "蓝色"
         ],
         [
           "2",
-          "Red"
+          "红色"
         ],
         [
           "3",
-          "Green"
+          "绿色"
         ],
         [
           "4",
-          "Violet"
+          "紫色"
         ],
         [
           "5",
-          "Off"
+          "关闭"
         ]
       ]
     },
     {
       "key": "customHue",
-      "label": "Picker hue",
+      "label": "取色色相",
       "hidden": true,
       "type": "number",
-      "unit": "degrees",
+      "unit": "度",
       "default": 210,
       "steps": [
         0,
@@ -149,7 +149,7 @@
     },
     {
       "key": "customSat",
-      "label": "Picker saturation",
+      "label": "取色饱和度",
       "hidden": true,
       "type": "number",
       "unit": "%",
@@ -170,7 +170,7 @@
     },
     {
       "key": "customRed",
-      "label": "RGB red",
+      "label": "RGB 红",
       "hidden": true,
       "type": "number",
       "default": 0,
@@ -196,7 +196,7 @@
     },
     {
       "key": "customGreen",
-      "label": "RGB green",
+      "label": "RGB 绿",
       "hidden": true,
       "type": "number",
       "default": 127,
@@ -222,7 +222,7 @@
     },
     {
       "key": "customBlue",
-      "label": "RGB blue",
+      "label": "RGB 蓝",
       "hidden": true,
       "type": "number",
       "default": 254,
@@ -248,7 +248,7 @@
     },
     {
       "key": "brightness",
-      "label": "Brightness",
+      "label": "亮度",
       "hidden": true,
       "type": "number",
       "unit": "%",
@@ -269,7 +269,7 @@
     },
     {
       "key": "duration",
-      "label": "BDC LIN test duration (maximum 10 s)",
+      "label": "BDC LIN 测试时长（最长 10 秒）",
       "type": "number",
       "unit": "s",
       "default": 5,
@@ -282,17 +282,17 @@
     },
     {
       "key": "experimentalLin",
-      "label": "Experimental single-NAD BDC test (unverified lighting hardware)",
+      "label": "实验性单 NAD BDC 测试（灯光硬件未验证）",
       "type": "choice",
       "default": "off",
       "options": [
         [
           "off",
-          "Off (verified targets only)"
+          "关（仅已验证目标）"
         ],
         [
           "on",
-          "On (allow observed BDC LIN records)"
+          "开（允许观测到的 BDC LIN 记录）"
         ]
       ]
     }

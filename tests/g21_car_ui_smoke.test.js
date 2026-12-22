@@ -19,7 +19,7 @@ assert(!spec('dpf_monitor').settings.some(s => s.key === 'dde_live' || s.key ===
     'DPF must always read real data and hide both test settings');
 assert(!dpf.includes("settings.get('demo')"), 'DPF must never show synthetic readings');
 assert.deepStrictEqual([...ambientHmi.matchAll(/const TABS = \[([^\]]+)\]/g)].map(m => m[1]),
-    ["'Color', 'Favorites', 'Drive modes', 'Diagnostics', 'Log'"],
+    ["'颜色', '收藏', '驾驶模式', '诊断', '日志'"],
     'Ambient has color, favorites, drive-mode and diagnostic pages');
 assert.deepStrictEqual([...wheel.matchAll(/const TABS = \[([^\]]+)\]/g)].map(m => m[1]),
     ["'Comfort', 'Diagnostics', 'Log'"], 'WheelHeat includes live diagnostics and the session log');
@@ -44,7 +44,7 @@ assert(!dpf.includes('cv.roundRect(70, 451, 1450, 6'), 'fake DPF progress bar re
 assert.match(dpf, /\['Overview', 'Details', 'History', 'Regeneration'\]/,
     'DPF keeps live overview, measurements and stored history on separate pages');
 assert(!dpf.includes('No verified activity flag'), 'unverified regeneration badge removed');
-assert.match(ambientHmi, /'Confirm BDC test'.*'Test RGB \(BDC\)'/, 'BDC Apply, setup and confirmation share a control');
+assert.match(ambientHmi, /'确认 BDC 测试'.*'测试 RGB（BDC）'/, 'BDC Apply, setup and confirmation share a control');
 assert.match(ambient, /ctl\.applyBdc\(/, 'Ambient Apply must use the guarded BDC LIN path');
 assert.match(ambient, /const updateRGB.*settings\.setMany/, 'slider changes must batch persistence');
 

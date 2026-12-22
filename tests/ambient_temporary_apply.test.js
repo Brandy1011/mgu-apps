@@ -51,7 +51,7 @@ test('first press probes and arms, second sends one global RAM frame and keeps t
     assert.match(ctl.lastWrite.text, /7F 2E 31.*out of range/);
     assert.equal(ctl.lastWrite.acknowledged, false);
     await ctl.readRam();
-    assert.match(ctl.ramStatus, /RAM01 identified/);
+    assert.match(ctl.ramStatus, /已识别 RAM01/);
     assert.match(ctl.lastWrite.text, /7F 2E 31/);
     await apply();
     assert.equal(requests.filter(req => req[1] === 0x2E).length, 1);
@@ -75,7 +75,7 @@ test('an acknowledgment requires fresh verification before another temporary tes
     await apply();
     await apply();
     assert.equal(ctl.lastWrite.acknowledged, true);
-    assert.match(ctl.lastWrite.text, /Check the lights/);
+    assert.match(ctl.lastWrite.text, /看灯光/);
     assert.equal(ctl.lastWrite.physical, 'Not checked');
     assert.equal(ctl.wizard.physical, 'Not checked');
     assert.equal(ctl.verified, false);
@@ -95,7 +95,7 @@ test('an expired confirmation, a changed color or stale speed cannot send the pr
     assert.equal(ctl.confirming, true);
     ctl.updateSpeed(1);
     await apply();
-    assert.match(ctl.info, /standstill/);
+    assert.match(ctl.info, /静止/);
     ctl.updateSpeed(0);
     await apply();
     ctl.updateSpeed(65535);
@@ -133,7 +133,7 @@ test('BDC diagnostics retry a busy read once and share the transport lock with R
     const reading = ctl.readBdc();
     await apply();
     await ctl.readRam();
-    assert.match(ctl.info, /busy/);
+    assert.match(ctl.info, /忙/);
     await reading;
     assert.deepEqual(requests, [[0x40, 0x22, 0xDA, 0x5F], [0x40, 0x22, 0xDA, 0x5F], [0x40, 0x22, 0xE3, 0xD1]]);
     assert.equal(ctl.bdc[0].read.decoded, false);

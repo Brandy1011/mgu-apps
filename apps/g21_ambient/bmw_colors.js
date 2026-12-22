@@ -66,10 +66,10 @@ class BmwColors {
     }
     get ready() { return this.available && this.proxy && this.statusFresh && !this.busy; }
     get message() {
-        if (this.busy) return 'BMW interface: request running';
-        if (!this.available) return 'ComfortFunctionIuK not available; BMW slot test is read-only.';
-        if (!this.statusFresh) return 'Awaiting recent BMW color status; change the color in the BMW menu.';
-        return 'Current BMW slot ' + this.slot + ' · select another slot below.';
+        if (this.busy) return 'BMW 接口：请求运行中';
+        if (!this.available) return 'ComfortFunctionIuK 不可用；BMW 槽位测试只读。';
+        if (!this.statusFresh) return '等待最近的 BMW 颜色状态；在 BMW 菜单里改一次颜色。';
+        return '当前 BMW 槽位 ' + this.slot + ' · 在下面选另一个槽位。';
     }
     observe(value) {
         const n = statusSlot(value);
@@ -133,36 +133,36 @@ class BmwColors {
     }
     async setSlot(n) {
         if (!Number.isInteger(n) || n < SLOT_MIN || n > SLOT_MAX)
-            return this._blocked('Invalid BMW slot (1..12)');
-        if (!this.available || !this.proxy) return this._blocked('BMW color setter unavailable');
-        if (!this.statusFresh) return this._blocked('No fresh original BMW color status. Select a color in BMW menu first.');
-        if (this.busy) return this._blocked('BMW color request already running');
+            return this._blocked('BMW 槽位无效（1..12）');
+        if (!this.available || !this.proxy) return this._blocked('BMW 颜色设置器不可用');
+        if (!this.statusFresh) return this._blocked('没有最新的 BMW 原厂颜色状态。先在 BMW 菜单选一个颜色。');
+        if (this.busy) return this._blocked('BMW 颜色请求已在运行');
         if (this.lastWriteAt !== null && Date.now() - this.lastWriteAt < MIN_GAP_MS)
-            return this._blocked('BMW color request cooldown: wait 1.5 seconds');
+            return this._blocked('BMW 颜色请求冷却中：等 1.5 秒');
         if (n === this.slot) {
             this.last = {at: Date.now(), target: n, sent: false, acknowledged: false, readback: true,
-                text: 'BMW slot ' + n + ' already selected; no write sent'};
+                text: 'BMW 槽位 ' + n + ' 已选中；未发送写入'};
             return this.last;
         }
         this.busy = true;
         this.previous = this.slot;
         this.lastWriteAt = Date.now();
         const r = {at: this.lastWriteAt, target: n, previous: this.slot, sent: true,
-            acknowledged: false, readback: false, text: 'Sending BMW slot ' + n};
+            acknowledged: false, readback: false, text: '正在发送 BMW 槽位 ' + n};
         this.last = r;
         this.log.add('BMW COLOR TX', 'ComfortFunctionIuK: select BMW menu slot ' + n);
         try {
             await this.signals.set(this.proxy, 'ambientLightInteriorColour', selection(n), 5000);
             r.acknowledged = true;
-            r.text = r.readback ? 'BMW slot ' + n + ': setter accepted and status matched' :
-                'BMW slot ' + n + ': setter accepted; waiting for live status';
+            r.text = r.readback ? 'BMW 槽位 ' + n + '：设置已接受，状态已匹配' :
+                'BMW 槽位 ' + n + '：设置已接受；等待实时状态';
             this.log.add('BMW COLOR ACK', r.text, 'success');
             this.error = null;
         } catch (e) {
             r.acknowledged = false;
             r.readback = false;
             this.error = errorText(e);
-            r.text = 'BMW setter rejected/failed: ' + this.error;
+            r.text = 'BMW 设置被拒绝/失败：' + this.error;
             this.log.add('BMW COLOR ERROR', r.text, 'warning');
         } finally {
             this.busy = false;

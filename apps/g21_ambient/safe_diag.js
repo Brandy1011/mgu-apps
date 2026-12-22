@@ -21,10 +21,12 @@ const STATUS = Object.freeze({
     waiting: 'Waiting', running: 'Running', success: 'Success', negative: 'Negative Response',
     timeout: 'Timeout', transport: 'Transport Error', cancelled: 'Cancelled', invalid: 'Invalid Response',
 });
+const STATUS_ZH = { Waiting: '等待中', Running: '运行中', Success: '成功', 'Negative Response': '否定响应',
+    Timeout: '超时', 'Transport Error': '传输错误', Cancelled: '已取消', 'Invalid Response': '响应无效' };
 function describe(record) {
-    if (!record) return 'Not checked';
-    if (record.nrc !== null) return bytes(record.rx) + ' · ' + (NRC[record.nrc] || 'unknown NRC');
-    return record.error || record.status;
+    if (!record) return '未检查';
+    if (record.nrc !== null) return bytes(record.rx) + ' · ' + (NRC[record.nrc] || '未知 NRC');
+    return record.error || STATUS_ZH[record.status] || record.status;
 }
 function safeError(error) {
     return String(error && error.message || error).replace(/\b[A-HJ-NPR-Z0-9]{17}\b/gi, '[redacted]')
@@ -67,7 +69,7 @@ class SafeDiag {
         this.comparison = null;
         this.comparisonAttempt = null;
         this.wizard = {step: 0, physical: 'Not checked'};
-        this.info = 'Select a color and press Apply twice at standstill.';
+        this.info = '选好颜色，停车时按两次应用。';
     }
     async init() {
         this.diag.on('available', available => this.connectionChanged(available));
@@ -102,16 +104,16 @@ class SafeDiag {
     get verified() { return this.online && recent(this.readAt, IDENTITY_FRESH_MS); }
     get confirming() { return !!this.pending && this.verified && !this.writeReady && Date.now() < this.pending.until; }
     get writeReady() {
-        if (!this.online) return 'TASU unavailable';
-        if (!this.parked) return 'Vehicle standstill not confirmed';
-        if (Date.now() < (this.quietUntil.get(ECU) || 0)) return 'Waiting for old RAM replies to expire';
-        if (this.lastWriteAt !== null && Date.now() - this.lastWriteAt < 3000) return 'Wait 3 seconds after the last request';
+        if (!this.online) return 'TASU 不可用';
+        if (!this.parked) return '未确认车辆静止';
+        if (Date.now() < (this.quietUntil.get(ECU) || 0)) return '等待旧 RAM 回复过期';
+        if (this.lastWriteAt !== null && Date.now() - this.lastWriteAt < 3000) return '上次请求后等 3 秒';
         return '';
     }
     get ramStatus() {
-        if (!this.ram) return 'Not checked';
-        if (this.ram.identity === '0F 25 90') return 'RAM01 identified · ' + this.ram.identity;
-        return this.ram.identity ? 'Unknown variant · ' + this.ram.identity : this.ram.detail || describe(this.ram);
+        if (!this.ram) return '未检查';
+        if (this.ram.identity === '0F 25 90') return '已识别 RAM01 · ' + this.ram.identity;
+        return this.ram.identity ? '未知变体 · ' + this.ram.identity : this.ram.detail || describe(this.ram);
     }
     fresh(result) {
         return !!result && this.online && result.revision === this.connectionRevision && recent(result.at, REPORT_FRESH_MS);
@@ -161,26 +163,26 @@ class SafeDiag {
         return combined.sort((a, b) => a.bus - b.bus || a.nad - b.nad);
     }
     get bdcGuidance() {
-        if (!this.online) return 'TASU unavailable. Reconnect and read BDC LIN 1 / 2.';
+        if (!this.online) return 'TASU 不可用。重连后读取 BDC LIN 1 / 2。';
         const w = this.wizard;
-        if (this.bdcTargets.length) return this.bdcTargets.length + ' target(s) from a verified BMW color comparison.';
+        if (this.bdcTargets.length) return this.bdcTargets.length + ' 个目标来自已验证的 BMW 颜色对比。';
         if (this.experimentalLin && this.bdcCandidates.length)
-            return 'Experimental: read-only BDC records found. NAD mapping and actual light effect are NOT verified.';
-        if (w.step === 0) return 'Start Guided test: read baseline, change BMW color, compare, confirm LED result.';
-        if (w.step === 1) return 'Reading the BDC baseline. Wait for both LIN replies.';
-        if (w.step === 2) return 'Baseline only! Change color in BMW iDrive, then press Compare after BMW change.';
-        if (w.step === 3) return 'Comparing BDC LIN data after BMW color change.';
-        if (w.step === 4 && w.physical !== 'Yes') return 'Guided test step 4: confirm whether the LEDs visibly changed.';
-        if (w.step === 4 && !this.fresh(w.comparison)) return 'Comparison expired. Restart Guided test.';
+            return '实验性：找到只读 BDC 记录。NAD 映射和实际灯光效果未验证。';
+        if (w.step === 0) return '开始引导测试：读基准、改 BMW 颜色、对比、确认 LED 结果。';
+        if (w.step === 1) return '正在读 BDC 基准。等两条 LIN 回复。';
+        if (w.step === 2) return '只有基准！在 BMW iDrive 里改颜色，然后按 BMW 改色后对比。';
+        if (w.step === 3) return '正在对比 BMW 改色后的 BDC LIN 数据。';
+        if (w.step === 4 && w.physical !== 'Yes') return '引导测试步骤 4：确认 LED 是否明显变化。';
+        if (w.step === 4 && !this.fresh(w.comparison)) return '对比已过期。重新开始引导测试。';
         if (w.step === 4 && w.comparison) {
             const rows = w.comparison.rows || [];
             const unchanged = rows.filter(row => row.status === 'Unchanged').length;
             const invalid = rows.filter(row => (row.from && row.from.rgbw.slice(0, 3).includes(255)) ||
                 (row.to && row.to.rgbw.slice(0, 3).includes(255))).length;
-            return 'No verifiable RGB target. ' + unchanged + ' unchanged, ' + invalid +
-                ' RGB-255 record(s). Optional: enable Experimental single-NAD test in Settings.';
+            return '无可验证的 RGB 目标。' + unchanged + ' 条未变化，' + invalid +
+                ' 条 RGB-255 记录。可选：在设置里开启实验性单 NAD 测试。';
         }
-        return 'No target found. Run Guided test, or enable Experimental single-NAD mode in Settings.';
+        return '未找到目标。运行引导测试，或在设置里开启实验性单 NAD 模式。';
     }
     get bdcTargets() {
         const w = this.wizard;
@@ -193,17 +195,17 @@ class SafeDiag {
         const found = this.bdcTestTargets.find(target => target.bus === bus && target.nad === nad);
         this.cancel();
         if (!found) {
-            this.info = 'Target not proven. Run guided BMW-menu comparison first.';
+            this.info = '目标未证明。先运行引导式 BMW 菜单对比。';
             return false;
         }
         this.bdcSelection = {bus: found.bus, nad: found.nad, revision: this.connectionRevision};
-        this.info = 'BDC LIN ' + bus + ' NAD ' + nad + (found.verified ? ' verified' : ' EXPERIMENTAL / UNVERIFIED') + ' selected.';
+        this.info = '已选 BDC LIN ' + bus + ' NAD ' + nad + (found.verified ? '（已验证）' : '（实验性 / 未验证）') + '。';
         this.log.add('BDC TARGET', this.info);
         return true;
     }
     nextBdcTarget(delta) {
         const options = this.bdcTestTargets;
-        if (!options.length) { this.info = 'No changed LIN target was verified.'; return false; }
+        if (!options.length) { this.info = '没有已验证的变化 LIN 目标。'; return false; }
         const index = options.findIndex(x => this.bdcSelection &&
             x.bus === this.bdcSelection.bus && x.nad === this.bdcSelection.nad);
         const target = options[(index < 0 ? 0 : (index + delta + options.length) % options.length)];
@@ -213,17 +215,17 @@ class SafeDiag {
         return !!this.bdcPending && !this.bdcWriteReady && Date.now() < this.bdcPending.until;
     }
     get bdcWriteReady() {
-        if (!this.online) return 'TASU unavailable';
-        if (!this.parked) return 'Vehicle standstill not confirmed';
-        if (this.busy) return 'Diagnostics busy';
+        if (!this.online) return 'TASU 不可用';
+        if (!this.parked) return '未确认车辆静止';
+        if (this.busy) return '诊断忙';
         const sel = this.bdcSelection;
         if (!sel || sel.revision !== this.connectionRevision ||
             !this.bdcTestTargets.some(t => t.bus === sel.bus && t.nad === sel.nad))
-            return 'No selected LIN target. Complete Guided test or opt into Experimental mode in Settings.';
-        if (this.bdcRejected.has(sel.bus + ':' + sel.nad)) return 'Target rejected the write (NRC 31). Test blocked.';
+            return '未选择 LIN 目标。完成引导测试，或在设置里开启实验模式。';
+        if (this.bdcRejected.has(sel.bus + ':' + sel.nad)) return '目标拒绝写入（NRC 31）。测试已阻止。';
         if (this.lastBdcWriteAt !== null && Date.now() - this.lastBdcWriteAt < 3000)
-            return 'Wait 3 seconds after the last request';
-        if (Date.now() < (this.quietUntil.get(BDC) || 0)) return 'Waiting for late BDC replies';
+            return '上次请求后等 3 秒';
+        if (Date.now() < (this.quietUntil.get(BDC) || 0)) return '等待迟到的 BDC 回复';
         return '';
     }
     async applyBdc(color, brightness, seconds, isCurrent) {
@@ -243,8 +245,8 @@ class SafeDiag {
             Date.now() >= this.bdcPending.until) {
             this.cancel();
             this.bdcPending = {signature, until: Date.now() + 8000};
-            this.info = 'Press APPLY again in 8 s to test BDC LIN ' +
-                target.bus + ' NAD ' + target.nad + ' for ' + seconds + ' s.';
+            this.info = '8 秒内再按一次应用，测试 BDC LIN ' +
+                target.bus + ' NAD ' + target.nad + '，时长 ' + seconds + ' 秒。';
             this.log.add('BDC TEST ARMED', 'Manual confirmation required · ' + signature);
             return;
         }
@@ -263,8 +265,8 @@ class SafeDiag {
             rec.acknowledged = accepted(rec, target.bus);
             rec.physical = 'Not checked';
             if (rec.nrc === 0x31) this.bdcRejected.add(target.bus + ':' + target.nad);
-            rec.text = rec.acknowledged ? 'BDC accepted command; actual light effect unverified.' :
-                rec.status === STATUS.success ? 'Invalid BDC write acknowledgment' : describe(rec);
+            rec.text = rec.acknowledged ? 'BDC 已接受命令；实际灯光效果未验证。' :
+                rec.status === STATUS.success ? 'BDC 写入确认无效' : describe(rec);
             this.lastBdcWrite = rec;
             this.info = rec.text;
             this.log.add('BDC WRITE', (experimental ? 'EXPERIMENTAL / UNVERIFIED · ' : 'Verified target · ') +
@@ -279,7 +281,7 @@ class SafeDiag {
         this.lastBdcWrite.physical = answer;
         this.log.add('BDC PHYSICAL', 'Observed physical effect: ' + answer);
     }
-    abort(reason = 'Cancelled by operator') {
+    abort(reason = '操作者取消') {
         this.cancel();
         const op = this.operation;
         if (!op || op.cancelled) return;
@@ -328,7 +330,7 @@ class SafeDiag {
             status: STATUS.waiting, error: null, sent: false,
         };
         if (op.cancelled) rec.status = STATUS.cancelled;
-        else if (!this.online) { rec.status = STATUS.transport; rec.error = 'TASU unavailable'; }
+        else if (!this.online) { rec.status = STATUS.transport; rec.error = 'TASU 不可用'; }
         else {
             rec.status = STATUS.running;
             try {
@@ -376,7 +378,7 @@ class SafeDiag {
             this.identityAt = rec.at;
             if (rec.identity === '0F 25 90') this.readAt = Date.now();
         } else if (rec.status === STATUS.success) {
-            rec.detail = 'Invalid identity length';
+            rec.detail = '身份长度无效';
             this.log.add('RAM01 IDENTITY', rec.detail, 'warning');
         }
         this.ram = rec;
@@ -493,7 +495,7 @@ class SafeDiag {
         this.log.add('PHYSICAL RESULT', 'BMW-menu visual check: ' + answer, answer === 'Yes' ? 'success' : 'info');
     }
     async apply(color, brightness, seconds, isCurrent) {
-        if (this.busy) { this.info = 'Diagnostics busy'; return; }
+        if (this.busy) { this.info = '诊断忙'; return; }
         const blocked = this.writeReady;
         if (blocked) {
             this.cancel(); this.info = blocked;
@@ -506,13 +508,13 @@ class SafeDiag {
         if (!this.verified || !this.confirming || this.pending.signature !== signature) {
             this.cancel();
             if (!this.verified) {
-                this.info = 'Checking RAM01…';
+                this.info = '正在检查 RAM01…';
                 await this.readRam();
                 if (!this.verified) { this.info = this.ramStatus; return; }
             }
-            if (!isCurrent() || this.writeReady) { this.info = this.writeReady || 'Selection changed. Press Apply again.'; return; }
+            if (!isCurrent() || this.writeReady) { this.info = this.writeReady || '选择已变化。再按一次应用。'; return; }
             this.pending = {signature, until: Date.now() + 8000};
-            this.info = 'Press APPLY again within 8 seconds to send the RAM test.';
+            this.info = '8 秒内再按一次应用，发送 RAM 测试。';
             this.log.add('RAM TEST ARMED', 'Manual confirmation required · ' + bytes([0x2E].concat(data)));
             return;
         }
@@ -523,8 +525,8 @@ class SafeDiag {
             const rec = await this.request(op, ECU, 0x2E, data, 'RAM01 E311');
             rec.parameters = {nad: data[2], on: data[3], brightness: data[4], rgb: data.slice(5, 8), seconds: data[8]};
             rec.acknowledged = rec.status === STATUS.success && rec.rx.length === 3;
-            rec.text = rec.acknowledged ? '6E E3 11 · acknowledged. Check the lights.' :
-                rec.status === STATUS.success ? 'Invalid write acknowledgment length' : describe(rec);
+            rec.text = rec.acknowledged ? '6E E3 11 · 已确认。看灯光。' :
+                rec.status === STATUS.success ? '写入确认长度无效' : describe(rec);
             rec.physical = 'Not checked';
             this.lastWrite = rec;
             this.info = rec.text;

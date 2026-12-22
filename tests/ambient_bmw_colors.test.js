@@ -98,7 +98,7 @@ test('rejected SOME/IP setter is not reported as an accepted vehicle color chang
     const r = await bmw.setSlot(2);
     assert.equal(r.acknowledged, false);
     assert.equal(r.readback, false);
-    assert.match(r.text, /rejected/i);
+    assert.match(r.text, /拒绝/);
     assert.equal(bmw.slot, 1);
     assert.equal(bmw.busy, false);
 });
@@ -109,7 +109,7 @@ test('rapid subsequent setters are refused; queued/broadcast writes do not exist
     await bmw.setSlot(2);
     const r = await bmw.setSlot(3);
     assert.equal(r.sent,false);
-    assert.match(r.text, /wait 1.5 seconds/);
+    assert.match(r.text, /等 1.5 秒/);
     assert.equal(writes.length, 1);
 });
 test('BMW interface unavailable, optional profile absent: safe preview/read only', async () => {
@@ -119,6 +119,6 @@ test('BMW interface unavailable, optional profile absent: safe preview/read only
     assert.equal(bmw.available,false);
     const r = await bmw.setSlot(6);
     assert.equal(r.sent,false);
-    assert.match(r.text,/unavailable/);
+    assert.match(r.text,/不可用/);
     assert(bmw.report().error);
 });

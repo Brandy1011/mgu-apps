@@ -50,8 +50,8 @@
     {
       "id": "g21_ambient",
       "kind": "app",
-      "title": "Ambient Lighting",
-      "version": "0.4.8",
+      "title": "氛围灯",
+      "version": "0.4.801",
       "path": "apps/g21_ambient",
       "icon": "icon.png",
       "mguHmi": [

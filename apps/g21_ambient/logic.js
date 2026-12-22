@@ -10,12 +10,12 @@ const DID = 0xE311;
 // Physical output of 2E E311 remains unverified until a vehicle test.
 const PROBE_DID = 0xF150;
 const COLORS = Object.freeze([
-    { name: 'Warm white', rgb: [254, 155, 65], on: 1 },
-    { name: 'Blue', rgb: [0, 90, 254], on: 1 },
-    { name: 'Red', rgb: [254, 0, 0], on: 1 },
-    { name: 'Green', rgb: [0, 254, 85], on: 1 },
-    { name: 'Violet', rgb: [145, 0, 254], on: 1 },
-    { name: 'Off', rgb: [0, 0, 0], on: 0 },
+    { name: '暖白', rgb: [254, 155, 65], on: 1 },
+    { name: '蓝色', rgb: [0, 90, 254], on: 1 },
+    { name: '红色', rgb: [254, 0, 0], on: 1 },
+    { name: '绿色', rgb: [0, 254, 85], on: 1 },
+    { name: '紫色', rgb: [145, 0, 254], on: 1 },
+    { name: '关闭', rgb: [0, 0, 0], on: 0 },
 ]);
 const HUES = Array.from({ length: 24 }, (_, i) => i * 15);
 const SATURATIONS = Array.from({ length: 11 }, (_, i) => i * 10);
@@ -38,7 +38,7 @@ function hsvToRgb(hue, saturation) {
 function exactColor(rgb) {
     if (!Array.isArray(rgb) || rgb.length !== 3) throw new RangeError('RGB requires three channels');
     for (let i = 0; i < rgb.length; i++) uint('RGB ' + i, rgb[i], 254);
-    return { name: 'Custom color', rgb: rgb.slice(), on: 1 };
+    return { name: '自定义颜色', rgb: rgb.slice(), on: 1 };
 }
 /** True nearest color from *all 24 x 11 displayed swatches* by RGB distance.
  * Do not quantize the precise RGB input; only the selection marker is snapped. */
