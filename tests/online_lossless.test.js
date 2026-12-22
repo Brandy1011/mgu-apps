@@ -9,6 +9,7 @@ const { publicIpv4 } = require('../apps/online_lossless/uplink');
 const { Companion, privateAddress } = require('../apps/online_lossless/companion');
 const { playlistId, parseEmbed } = require('../apps/online_lossless/spotify');
 const coverLib = require('../apps/online_lossless/cover');
+const { Player, stripCopy } = require('../apps/online_lossless/player');
 
 // FLAC head: 16bit/44.1kHz, 173 s
 function flacHead(bits, rate, seconds) {
@@ -184,6 +185,76 @@ function req(method, p, body) {
     const plainFile = path.join(dlDir, 'y.flac');
     await plainSources.download(cand, plainFile, null);
     assert.ok(fs.readFileSync(plainFile).equals(song), 'plain fallback byte-identical');
+    // cached playback start: slow clock + PLAYING state must not get a
+    // blind PLAY kick (toggle would pause it); still clock on the tagged
+    // file falls back to a metadata-free copy that plays
+    const taggedHead = Buffer.concat([flacHead(16, 44100, 217),
+        Buffer.alloc(1024, 0x44)]);
+    // give the head a picture block after STREAMINFO (34-byte body)
+    const picBody = Buffer.alloc(64, 0x50);
+    const picHead = Buffer.alloc(4); picHead[0] = 6; picHead.writeUIntBE(picBody.length, 1, 3);
+    const infoHead = Buffer.alloc(4); infoHead[0] = 0; infoHead.writeUIntBE(34, 1, 3);
+    const audioBytes = Buffer.alloc(2048, 0x61);
+    const taggedFile = path.join(dlDir, 'tagged.flac');
+    fs.writeFileSync(taggedFile, Buffer.concat([
+        Buffer.from('fLaC'), infoHead, taggedHead.slice(8, 42),
+        Buffer.from([0x86]), picHead.slice(1), picBody, audioBytes]));
+    const strippedFile = path.join(dlDir, 'stripped.flac');
+    await stripCopy(taggedFile, strippedFile);
+    const stripped = fs.readFileSync(strippedFile);
+    assert.strictEqual(stripped[4], 0x80, 'STREAMINFO is last block');
+    assert.ok(stripped.slice(42).equals(audioBytes), 'strip keeps audioBytes bytes');
+    assert.strictEqual(stripped.indexOf(0x50), -1, 'strip drops picture');
+
+    function fakeSignals(clockFor, state) {
+        const seen = { playFiles: [], buttons: [], staged: [] };
+        const am = {}, pl = {};
+        pl.getValue = async name => name === 'playerState' ? state :
+            { elapsed: clockFor(seen.playFiles.length) };
+        const signals = {
+            proxy: async iface => iface.indexOf('CommandControl') >= 0 ? am : pl,
+            on: async () => {},
+            call: async (p, method, args) => {
+                if (p === am) {
+                    if (method === 'getListMainSources')
+                        return { amError: 'E_OK', listMainSources: [{ name: 'OAPGenericMedia', sourceID: 3 }] };
+                    if (method === 'getListMainSinks')
+                        return { amError: 'E_OK', listMainSinks: [{ name: 'MediaSink_Front', sinkID: 5 }] };
+                    if (method === 'getListMainConnections')
+                        return { amError: 'E_OK', listMainConnections: seen.connected ?
+                            [{ connectionID: 9, sourceID: 3, sinkID: 5, connectionState: 'CS_CONNECTED' }] : [] };
+                    if (method === 'connect') { seen.connected = true; return { amError: 'E_OK', mainConnectionID: 9 }; }
+                    return { amError: 'E_OK' };
+                }
+                if (method === 'playFile') {
+                    seen.playFiles.push(args.path);
+                    seen.staged.push(fs.readFileSync(args.path));
+                    return { EntError: 'OK' };
+                }
+                if (method === 'sendButtonEvent') seen.buttons.push(args.button);
+                return { EntError: 'OK' };
+            },
+        };
+        return { signals, seen };
+    }
+    const fastOpts = { tmp: dlDir, observeMs: 400, kickAtMs: 100, sampleMs: 25 };
+    // slow start: clock still for a while, state PLAYING, then advances
+    let tick = 0;
+    const slow = fakeSignals(() => (tick++ < 8 ? 0 : (tick - 8) * 250), 'PLAYING');
+    const p1 = new Player(slow.signals, console, fastOpts);
+    await p1.play(taggedFile, 217);
+    assert.strictEqual(slow.seen.playFiles.length, 1, 'slow start plays first try');
+    assert.ok(slow.seen.buttons.indexOf('PLAY') < 0, 'no PLAY kick while PLAYING');
+    await p1.stop(false);
+    // tagged file clock never moves; stripped copy does
+    tick = 0;
+    const stuck = fakeSignals(n => n < 2 ? 0 : (tick++ * 250), 'PAUSED');
+    const p2 = new Player(stuck.signals, console, fastOpts);
+    await p2.play(taggedFile, 217);
+    assert.strictEqual(stuck.seen.playFiles.length, 2, 'stripped retry after still clock');
+    assert.ok(stuck.seen.staged[1].slice(42).equals(audioBytes), 'retry staged stripped copy');
+    await p2.stop(false);
+
     fs.readdirSync(dlDir).forEach(f => fs.unlinkSync(path.join(dlDir, f)));
     fs.rmdirSync(dlDir);
     await new Promise(r => setTimeout(r, 200));

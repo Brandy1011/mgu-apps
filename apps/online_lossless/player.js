@@ -15,6 +15,7 @@
  */
 const fs = require('fs');
 const path = require('path');
+const { readFlacHead } = require('./cover');
 
 const COMMAND = 'org.genivi.am.commandinterface.CommandControl';
 const PLAYER = 'de.bmw.infotainment.entertainment.mediaplayer.MediaPlayer';
@@ -30,6 +31,45 @@ const linkId = c => (c.mainConnectionID === undefined ? c.connectionID : c.mainC
 const live = c => c.connectionState !== 'CS_DISCONNECTED' && c.connectionState !== 4;
 const delay = ms => new Promise(r => setTimeout(r, ms));
 
+/** Copy file to target with metadata removed; audio bytes untouched. */
+function stripCopy(file, target) {
+    return new Promise((resolve, reject) => {
+        let head = Buffer.alloc(0), from = 0;
+        try {
+            if (/\.mp3$/i.test(file)) {
+                const fd = fs.openSync(file, 'r');
+                try {
+                    const h = Buffer.alloc(10);
+                    if (fs.readSync(fd, h, 0, 10, 0) === 10 &&
+                        h.toString('ascii', 0, 3) === 'ID3') {
+                        const size = ((h[6] & 0x7f) << 21) | ((h[7] & 0x7f) << 14) |
+                            ((h[8] & 0x7f) << 7) | (h[9] & 0x7f);
+                        from = 10 + size + ((h[5] & 0x10) ? 10 : 0);
+                    }
+                } finally { fs.closeSync(fd); }
+            } else {
+                const parsed = readFlacHead(file);
+                const info = parsed.blocks[0];
+                if (!info || info.type !== 0) throw new Error('no STREAMINFO');
+                const blockHead = Buffer.alloc(4);
+                blockHead[0] = 0x80; // STREAMINFO, last metadata block
+                blockHead.writeUIntBE(info.body.length, 1, 3);
+                head = Buffer.concat([Buffer.from('fLaC', 'ascii'), blockHead, info.body]);
+                from = parsed.audioAt;
+            }
+        } catch (e) { return reject(e); }
+        const ws = fs.createWriteStream(target);
+        ws.on('error', reject);
+        ws.write(head, err => {
+            if (err) return reject(err);
+            const rs = fs.createReadStream(file, { start: from });
+            rs.on('error', reject);
+            rs.pipe(ws);
+            ws.on('finish', resolve);
+        });
+    });
+}
+
 class Player {
     constructor(signals, log, opts) {
         this.signals = signals; this.log = log || console;
@@ -43,6 +83,12 @@ class Player {
         this.onEnded = null;      // callback when the track finishes by itself
         this.watchTimer = null;
         this.uncertain = false;
+        // A cold cached FLAC can take seconds to start while the media
+        // engine scans tags/picture and the disk is busy with prefetch
+        // downloads; 3 s of still clock was declaring live starts dead.
+        this.observeMs = (opts && opts.observeMs) || 6000;
+        this.kickAtMs = (opts && opts.kickAtMs) || 2000;
+        this.sampleMs = (opts && opts.sampleMs) || 250;
     }
     call(p, m, a) { return this.signals.call(p, m, a || {}, T); }
     async proxies() {
@@ -84,16 +130,25 @@ class Player {
         this.owner = { id: reply.mainConnectionID, source: ids.source, sink: ids.sink };
         this.foreign = null;
     }
-    /** Copy the cached FLAC where the media engine (another user) can read it. */
-    stage(file) {
+    /**
+     * Stage the cached file where the media engine (another user) can read
+     * it. strip=true writes a metadata-free copy (FLAC: STREAMINFO + audio
+     * only; MP3: no ID3): if the embedded cover/tags are what the BMW
+     * parser chokes on, the stripped retry still plays.
+     */
+    async stage(file, strip) {
         const dir = fs.mkdtempSync(path.join(this.tmp, 'online-lossless-'));
         fs.chmodSync(dir, 0o755);
         const target = path.join(dir, 'track' + (path.extname(file) || '.flac'));
-        // Hard link when possible: copying ~30MB on every cached play was
-        // pure wait. The cache file is only ever replaced by rename, so a
-        // linked staged file can never be mutated under the player.
-        try { fs.linkSync(file, target); }
-        catch (_) { fs.copyFileSync(file, target); }
+        if (strip) await stripCopy(file, target);
+        else {
+            // Hard link when possible: copying ~30MB on every cached play
+            // was pure wait. The cache file is only ever replaced by
+            // rename, so a linked staged file cannot be mutated under the
+            // player.
+            try { fs.linkSync(file, target); }
+            catch (_) { fs.copyFileSync(file, target); }
+        }
         fs.chmodSync(target, 0o644);
         return { dir, target };
     }
@@ -114,6 +169,53 @@ class Player {
             return tm && Number.isFinite(tm.elapsed) ? tm.elapsed : null;
         } catch (_) { return null; }
     }
+    async playerState() {
+        try {
+            const st = await this.player.getValue('playerState', 1500);
+            return st === undefined || st === null ? null :
+                JSON.stringify(st).slice(0, 120);
+        } catch (_) { return null; }
+    }
+    /**
+     * Watch the player clock for proof of playback. The PLAY kick is only
+     * sent when the player does not report itself playing: a blind PLAY
+     * 500 ms in could pause a slow-but-live start (toggle semantics),
+     * after which the clock stands still and the start is declared dead.
+     * Returns { proof, elapsed, state, samples }.
+     */
+    async observe() {
+        const endMs = this.current.durationSec > 0 ?
+            this.current.durationSec * 1000 : Infinity;
+        let last = null, elapsed = null, state = null, kicked = 0;
+        const samples = [];
+        for (let t = 0; t < this.observeMs && !this.playerError; t += this.sampleMs) {
+            await delay(this.sampleMs);
+            const now = await this.playerTime();
+            samples.push(now);
+            // elapsed is ms; a clock already at the end means the item ran
+            // through with no audio route, not that it is playing
+            if (now !== null && last !== null && now > last && now < endMs)
+                return { proof: true, elapsed: now, state, samples };
+            elapsed = now;
+            last = now;
+            if (t + this.sampleMs >= this.kickAtMs && kicked === 0) {
+                kicked = 1;
+                state = await this.playerState();
+                if (!state || !/PLAYING/i.test(state) || /PAUSED/i.test(state))
+                    await this.button('PLAY');
+                else kicked = 2; // already playing: never toggle it off
+            } else if (kicked === 1 && t + this.sampleMs >= this.kickAtMs * 2.5) {
+                // First kick produced no clock: if it toggled a live start
+                // off, toggle back; if the player reports playing, leave it.
+                kicked = 2;
+                state = await this.playerState();
+                if (!state || !/PLAYING/i.test(state) || /PAUSED/i.test(state))
+                    await this.button('PLAY');
+            }
+        }
+        if (!state) state = await this.playerState();
+        return { proof: false, elapsed, state, samples };
+    }
     /**
      * Play a cached FLAC file. Resolves once the player clock is seen moving
      * (or after a grace period without error); rejects with a Chinese reason.
@@ -123,17 +225,27 @@ class Player {
         await this.stop(false);
         await this.proxies();
         await this.ensureIds();
-        const staged = this.stage(file);
-        this.playerError = null;
-        this.current = { file, tmpFile: staged.target, tmpDir: staged.dir,
+        this.current = { file, tmpFile: null, tmpDir: null,
             startedAt: Date.now(), pausedAt: 0, pausedTotal: 0, durationSec: durationSec || 0 };
         // Connection order differs per channel in the reports: Overlay wants
         // playFile-then-connect, RideTube's Media channel connect-then-playFile.
-        // Try late-connect first; if the clock never moves, retry the other way.
-        let proof = false;
-        for (const late of [true, false]) {
+        // First try late-connect with the file as cached; if the clock never
+        // moves, retry connect-first with a metadata-free copy, so embedded
+        // cover/tags choking the BMW parser cannot kill a cached song.
+        let lastWhy = '';
+        for (const attempt of [{ late: true, strip: false }, { late: false, strip: true }]) {
             this.playerError = null;
-            if (!late) {
+            this.unstage();
+            let staged;
+            try { staged = await this.stage(file, attempt.strip); }
+            catch (e) {
+                lastWhy = '暂存失败：' + (e.message || e);
+                this.log.warn('[lossless] stage: ' + lastWhy);
+                continue;
+            }
+            this.current.tmpFile = staged.target;
+            this.current.tmpDir = staged.dir;
+            if (!attempt.late) {
                 await this.button('STOP');
                 try { await this.link(); } catch (e) { this.log.warn('[lossless] link: ' + e.message); }
             }
@@ -141,43 +253,34 @@ class Player {
             try { played = await this.call(this.player, 'playFile', { path: staged.target, languageCode: 0 }); }
             catch (e) { played = { error: e.message }; }
             if (!playerOk(played)) {
-                const why = played && (played.EntError || played.error) || '未知';
-                if (late) { this.log.warn('[lossless] playFile refused (' + why + '), retrying connect-first'); continue; }
-                await this.stop(false);
-                throw new Error('宝马播放器拒绝了文件（' + why + '）');
+                lastWhy = '宝马播放器拒绝了文件（' +
+                    ((played && (played.EntError || played.error)) || '未知') + '）';
+                this.log.warn('[lossless] ' + lastWhy + (attempt.strip ? '' : ', retrying stripped'));
+                continue;
             }
-            if (late) {
+            if (attempt.late) {
                 try { await this.link(); } catch (e) { this.log.warn('[lossless] link: ' + e.message); }
             }
-            this.current.startedAt = Date.now();
-            let last = null;
-            for (let t = 0; t < 3000 && !this.playerError && !proof; t += 250) {
-                await delay(250);
-                const now = await this.playerTime();
-                // elapsed is ms; a clock already at the end means the item
-                // ran through with no audio route, not that it is playing
-                const endMs = this.current.durationSec > 0 ? this.current.durationSec * 1000 : Infinity;
-                if (now !== null && last !== null && now > last && now < endMs) proof = true;
-                if (!proof && t === 500) await this.button('PLAY');
-                last = now;
+            const seen = await this.observe();
+            if (seen.proof) {
+                // Align progress/lyrics with the player's own clock, not
+                // with when we asked: a slow start is not song progress.
+                this.current.startedAt = Date.now() - (seen.elapsed || 0);
+                this.watch();
+                return true;
             }
-            if (proof) break;
-            if (late) this.log.warn('[lossless] clock still, retrying connect-first');
+            lastWhy = this.playerError ?
+                '宝马播放器报错：' + (typeof this.playerError === 'object' ?
+                    JSON.stringify(this.playerError).slice(0, 120) : String(this.playerError)) :
+                '宝马播放器没出声（时钟不动）';
+            this.log.warn('[lossless] attempt late=' + attempt.late + ' strip=' + attempt.strip +
+                ' failed: ' + lastWhy + ' state=' + seen.state +
+                ' samples=' + seen.samples.join(','));
         }
-        if (this.playerError) {
-            const why = typeof this.playerError === 'object' ?
-                JSON.stringify(this.playerError).slice(0, 120) : String(this.playerError);
-            await this.stop(false);
-            throw new Error('宝马播放器报错：' + why);
-        }
-        if (!proof) {
-            // Silent with a still clock is a failure, not playback: say so
-            // so the caller can fall back instead of showing 播放中.
-            await this.stop(false);
-            throw new Error('宝马播放器没出声（时钟不动）');
-        }
-        this.watch();
-        return proof;
+        // Silent with a still clock is a failure, not playback: say so
+        // instead of showing 播放中.
+        await this.stop(false);
+        throw new Error(lastWhy || '宝马播放器没出声（时钟不动）');
     }
     watch() {
         clearInterval(this.watchTimer);
@@ -233,4 +336,4 @@ class Player {
     }
 }
 
-module.exports = { Player, PLAYER, INSTANCE, SOURCE, SINK };
+module.exports = { Player, PLAYER, INSTANCE, SOURCE, SINK, stripCopy };

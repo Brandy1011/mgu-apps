@@ -192,17 +192,31 @@ mgu.run({
                         new Promise(r => setTimeout(() => r(null), 2500))]);
                     try { await ensureTagged(cand, hit, cover); }
                     catch (e) { log.warn('[lossless] tag: ' + (e.message || e)); }
-                } else if (hit.tagged && hit.meta) {
-                    loadCover(cand, hit, true).catch(() => {}); // local file only
                 } else {
-                    // Cached but untagged: play now, tag in the background
-                    // for next time instead of searching/fetching first.
-                    ensureTagged(cand, hit).catch(e =>
-                        log.warn('[lossless] tag: ' + (e.message || e)));
+                    // Cached: never rewrite the file (retag streams ~25MB)
+                    // while the player is starting on it - that IO race is
+                    // a still-clock failure. Tag before play only when the
+                    // cover is already on disk; otherwise fetch the cover
+                    // after playback starts and retag when idle, so the
+                    // next play of this song has cluster cover + tags.
+                    const localCover = await loadCover(cand, hit, true, true)
+                        .catch(() => null);
+                    if (localCover && (!hit.tagged || !hit.meta)) {
+                        try { await ensureTagged(cand, hit, localCover); }
+                        catch (e) { log.warn('[lossless] tag: ' + (e.message || e)); }
+                    } else if (!hit.tagged || !hit.meta) {
+                        pendingTag = { cand, hit };
+                    }
                 }
                 if (token !== playToken) throw new Error('已切歌');
                 busy = '正在播放：' + cand.title;
                 await player.play(path.join(cacheDir, hit.file), cand.duration || hit.duration);
+                // Cover for the app UI (decode is pure-JS CPU) only after
+                // playback is proven, never in front of the start.
+                setTimeout(() => {
+                    if (token === playToken)
+                        loadCover(cand, hit).catch(() => {});
+                }, 1500);
                 nowKind = kind;
                 item.source = hit.source || cand.source;
             }
@@ -282,7 +296,7 @@ mgu.run({
         // candidate's own URLs (or the URL stored in the cache index).
         // No three-source search here: that search sat in front of every
         // cached play whose candidate carried no cover URL.
-        async function loadCover(cand, hit, localOnly) {
+        async function loadCover(cand, hit, localOnly, skipDecode) {
             const coverFile = path.join(cacheDir,
                 crypto.createHash('md5').update(cacheKey(cand)).digest('hex') + '.cover');
             let cover = null;
@@ -298,7 +312,7 @@ mgu.run({
                 cover = await coverLib.fetchCover(uplink, src, log);
                 if (cover) try { fs.writeFileSync(coverFile, cover.buf); } catch (_) {}
             }
-            if (cover && cover.mime === 'image/jpeg' &&
+            if (cover && !skipDecode && cover.mime === 'image/jpeg' &&
                 (!currentCover || currentCover.key !== cacheKey(cand))) {
                 try {
                     const img = decodeJpeg(cover.buf, { formatAsRGBA: true });
@@ -348,6 +362,7 @@ mgu.run({
                 fs.renameSync(SHARED + '.tmp', SHARED);
             } catch (_) {} finally { sharing = false; }
         }, 1000);
+        let pendingTag = null; // cached song to retag once idle, not at start
         let prefetching = false;
         // While a song plays, fetch the next two queue entries in the
         // background (Spotify entries resolved too), so skipping ahead
@@ -358,6 +373,11 @@ mgu.run({
             prefetching = true;
             try {
                 for (let ahead = 1; ahead <= 2; ahead++) {
+                    // Yield disk/network while a tapped song is starting:
+                    // prefetch IO competing with the player start is a
+                    // still-clock failure. In-flight downloads cannot be
+                    // cancelled, but no new one starts until playback is up.
+                    while (busy) await new Promise(r => setTimeout(r, 500));
                     const idx = currentIdx + ahead;
                     const next = queue[idx];
                     if (!next || cacheFindAny(next)) continue;
@@ -387,7 +407,14 @@ mgu.run({
             clearShared();
             if (err) say(err.message);
             if (currentIdx + 1 < queue.length) playAt(currentIdx + 1);
-            else { currentIdx = -1; updateButtons(); }
+            else {
+                currentIdx = -1; updateButtons();
+                if (pendingTag) {
+                    const job = pendingTag; pendingTag = null;
+                    ensureTagged(job.cand, job.hit).catch(e =>
+                        log.warn('[lossless] tag: ' + (e.message || e)));
+                }
+            }
         };
         async function togglePlay() {
             if (player.playing) await player.pause();
