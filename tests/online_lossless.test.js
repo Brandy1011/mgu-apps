@@ -240,15 +240,20 @@ function req(method, p, body) {
     const fastOpts = { tmp: dlDir, observeMs: 400, kickAtMs: 100, sampleMs: 25 };
     // slow start: clock still for a while, state PLAYING, then advances
     let tick = 0;
-    const slow = fakeSignals(() => (tick++ < 8 ? 0 : (tick - 8) * 250), 'PLAYING');
+    const slow = fakeSignals(() => (tick++ < 8 ? 0 : (tick - 8) * 250), 'PLAYER_STATE_PLAY');
     const p1 = new Player(slow.signals, console, fastOpts);
     await p1.play(taggedFile, 217);
     assert.strictEqual(slow.seen.playFiles.length, 1, 'slow start plays first try');
-    assert.ok(slow.seen.buttons.indexOf('PLAY') < 0, 'no PLAY kick while PLAYING');
+    assert.ok(slow.seen.buttons.indexOf('PLAY') < 0,
+        'no PLAY kick while PLAYER_STATE_PLAY (enum is not "PLAYING")');
+    // switching tracks: playFile supersedes, no STOP into the transition
+    tick = 0;
+    await p1.play(taggedFile, 217);
+    assert.ok(slow.seen.buttons.indexOf('STOP') < 0, 'track switch sends no STOP');
     await p1.stop(false);
     // tagged file clock never moves; stripped copy does
     tick = 0;
-    const stuck = fakeSignals(n => n < 2 ? 0 : (tick++ * 250), 'PAUSED');
+    const stuck = fakeSignals(n => n < 2 ? 0 : (tick++ * 250), 'PLAYER_STATE_PAUSE');
     const p2 = new Player(stuck.signals, console, fastOpts);
     await p2.play(taggedFile, 217);
     assert.strictEqual(stuck.seen.playFiles.length, 2, 'stripped retry after still clock');
@@ -257,7 +262,7 @@ function req(method, p, body) {
     // concurrent play (double-tap cached song): superseded call must reject
     // as 已切歌, never crash on current.durationSec of a nulled current
     tick = 0;
-    const conc = fakeSignals(() => (tick++ * 250), 'PLAYING');
+    const conc = fakeSignals(() => (tick++ * 250), 'PLAYER_STATE_PLAY');
     const p3 = new Player(conc.signals, console, fastOpts);
     const first = p3.play(taggedFile, 270).then(() => 'ok', e => e.message);
     const second = p3.play(taggedFile, 270).then(() => 'ok', e => e.message);

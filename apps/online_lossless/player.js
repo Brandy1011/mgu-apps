@@ -177,6 +177,18 @@ class Player {
                 JSON.stringify(st).slice(0, 120);
         } catch (_) { return null; }
     }
+    // The MediaPlayer enum is PLAYER_STATE_PLAY / _PAUSE / _STOP (numeric
+    // 1 / 3 / 2 in that order), never "PLAYING"/"PAUSED": matching those
+    // words meant the state check never recognised a playing player and
+    // the PLAY kick below fired on every start, live or not.
+    statePlaying(state) {
+        return !!state && (/PLAYER_STATE_PLAY\b/.test(state) ||
+            /PLAYING/.test(state) || state === '1');
+    }
+    statePaused(state) {
+        return !!state && (/PLAYER_STATE_PAUSE/.test(state) ||
+            /PAUSED/.test(state) || state === '3');
+    }
     /**
      * Watch the player clock for proof of playback. The PLAY kick is only
      * sent when the player does not report itself playing: a blind PLAY
@@ -207,7 +219,7 @@ class Player {
             if (t + this.sampleMs >= this.kickAtMs && kicked === 0) {
                 kicked = 1;
                 state = await this.playerState();
-                if (!state || !/PLAYING/i.test(state) || /PAUSED/i.test(state))
+                if (!this.statePlaying(state) || this.statePaused(state))
                     await this.button('PLAY');
                 else kicked = 2; // already playing: never toggle it off
             } else if (kicked === 1 && t + this.sampleMs >= this.kickAtMs * 2.5) {
@@ -215,7 +227,7 @@ class Player {
                 // off, toggle back; if the player reports playing, leave it.
                 kicked = 2;
                 state = await this.playerState();
-                if (!state || !/PLAYING/i.test(state) || /PAUSED/i.test(state))
+                if (!this.statePlaying(state) || this.statePaused(state))
                     await this.button('PLAY');
             }
         }
@@ -230,8 +242,23 @@ class Player {
         if (this.uncertain) throw new Error('音频通道此前未确认，请重启应用');
         const gen = ++this.playGen;
         const stale = () => gen !== this.playGen;
-        await this.stop(false, true);
-        if (stale()) throw new Error('已切歌');
+        // Switching tracks must not STOP first: after a STOP the player
+        // needs the file again, not PLAY, and a playFile sent into the
+        // STOP transition is swallowed (EntError OK, state stays STOP,
+        // clock never moves - the cached-song still-clock failure, while
+        // a fresh download after a long pause played fine). playFile
+        // itself supersedes the current item. The previous staged file
+        // is kept until the new start is proven, so the player never
+        // loses the file under it mid-switch.
+        clearInterval(this.watchTimer); this.watchTimer = null;
+        const prev = this.current;
+        this.current = null;
+        const dropPrev = () => {
+            if (!prev) return;
+            try { fs.unlinkSync(prev.tmpFile); } catch (_) {}
+            try { fs.rmdirSync(prev.tmpDir); } catch (_) {}
+        };
+        if (stale()) { dropPrev(); throw new Error('已切歌'); }
         await this.proxies();
         await this.ensureIds();
         if (stale()) throw new Error('已切歌');
@@ -262,7 +289,8 @@ class Player {
             this.current.tmpFile = staged.target;
             this.current.tmpDir = staged.dir;
             if (!attempt.late) {
-                await this.button('STOP');
+                // No STOP before the retry either (see above): connect
+                // first, then playFile again on the live connection.
                 try { await this.link(); } catch (e) { this.log.warn('[lossless] link: ' + e.message); }
             }
             if (stale()) throw new Error('已切歌');
@@ -284,6 +312,7 @@ class Player {
                 // Align progress/lyrics with the player's own clock, not
                 // with when we asked: a slow start is not song progress.
                 this.current.startedAt = Date.now() - (seen.elapsed || 0);
+                dropPrev();
                 this.watch();
                 return true;
             }
@@ -297,6 +326,7 @@ class Player {
         }
         // Silent with a still clock is a failure, not playback: say so
         // instead of showing 播放中.
+        dropPrev();
         if (!stale()) await this.stop(false, true);
         throw new Error(lastWhy || '宝马播放器没出声（时钟不动）');
     }

@@ -210,6 +210,7 @@ mgu.run({
                 }
                 if (token !== playToken) throw new Error('已切歌');
                 busy = '正在播放：' + cand.title;
+                nowKind = kind; // badge must match the file, even on failure
                 await player.play(path.join(cacheDir, hit.file), cand.duration || hit.duration);
                 // Cover for the app UI (decode is pure-JS CPU) only after
                 // playback is proven, never in front of the start.
@@ -231,7 +232,23 @@ mgu.run({
                     catch (e) {
                         if (token !== playToken || (e && e.message === '已切歌')) return;
                         log.warn('[lossless] cached play: ' + (e.message || e));
-                        await tryKind(kind, item, true); // one player retry, still no download
+                        if (kind === 'lossy') {
+                            // Only a lossy copy is cached (an older build's
+                            // fallback replaced the FLAC with it) and even
+                            // that will not start: fetch the true FLAC
+                            // instead of retrying the same dead file.
+                            let cand = item;
+                            if (!item.hash && !item.rid && !item.contentId) {
+                                busy = '正在找无损：' + item.title;
+                                cand = await resolveSpotify(item).catch(() => null);
+                                if (token !== playToken) return;
+                                if (cand) item = queue[idx] = cand;
+                            }
+                            if (cand) await tryKind('flac', cand);
+                            else await tryKind(kind, item, true);
+                        } else {
+                            await tryKind(kind, item, true); // one player retry, still no download
+                        }
                     }
                     if (token !== playToken) return;
                     fallback = null; busy = ''; lastError = '';
