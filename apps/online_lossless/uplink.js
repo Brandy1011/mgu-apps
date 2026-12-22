@@ -15,6 +15,7 @@ const http = require('http');
 const https = require('https');
 const net = require('net');
 const path = require('path');
+const urlLib = require('url');
 
 const SYSTEM_LEASE = '/run/mgu-uplink/lease.json';
 const DNS_TTL_MS = 5 * 60 * 1000;
@@ -96,9 +97,9 @@ class Uplink {
         opts = opts || {};
         redirects = redirects || 0;
         let u;
-        try { u = new URL(url); } catch (_) { throw fail('BAD_URL', '地址无效'); }
+        u = urlLib.parse(String(url || '')); // global URL is Node 10+, car is Node 8
         if (u.protocol !== 'http:' && u.protocol !== 'https:') throw fail('BAD_URL', '地址无效');
-        const host = u.hostname.toLowerCase();
+        const host = String(u.hostname || '').toLowerCase();
         const port = u.port ? Number(u.port) : (u.protocol === 'https:' ? 443 : 80);
         if (port !== 80 && port !== 443) throw fail('BAD_URL', '端口不允许');
         if (!/^[a-z0-9.-]+$/.test(host) || net.isIP(host)) throw fail('BAD_URL', '地址无效');
@@ -116,18 +117,25 @@ class Uplink {
             const chunks = [];
             const finish = (error, value) => { if (!settled) { settled = true; error ? reject(error) : resolve(value); } };
             const req = lib.request({ host: address, port, servername: host, agent: false,
-                method: opts.method || 'GET', path: u.pathname + u.search, headers,
+                method: opts.method || 'GET', path: (u.pathname || '/') + (u.search || ''), headers,
                 rejectUnauthorized: true }, res => {
                 const total = Number(res.headers['content-length']) || 0;
+                const isRedirect = [301, 302, 303, 307, 308].indexOf(res.statusCode) >= 0 &&
+                    res.headers.location;
                 res.on('data', part => {
+                    if (isRedirect) return; // redirect body is not file content
                     size += part.length;
                     if (opts.maxBody && size > opts.maxBody) { req.destroy(); return finish(fail('TOO_LARGE', '文件太大')); }
                     if (opts.streamTo) { if (!opts.streamTo.write(part)) { res.pause(); opts.streamTo.once('drain', () => res.resume()); } }
                     else chunks.push(part);
                     if (opts.onProgress) { try { opts.onProgress(size, total); } catch (_) {} }
                 });
-                res.on('end', () => finish(null, { status: res.statusCode, headers: res.headers,
-                    body: opts.streamTo ? null : Buffer.concat(chunks), bytes: size }));
+                res.on('end', () => {
+                    if (!isRedirect && total > 0 && size < total)
+                        return finish(fail('TRUNCATED', '下载不完整'));
+                    finish(null, { status: res.statusCode, headers: res.headers,
+                    body: opts.streamTo ? null : Buffer.concat(chunks), bytes: size });
+                });
                 res.on('error', e => finish(e));
             });
             req.setTimeout(opts.timeoutMs || 25000, () => { req.destroy(); finish(fail('TIMEOUT', '请求超时')); });
@@ -137,7 +145,7 @@ class Uplink {
         }).catch(error => { this.lastError = String(error.code || error.message || error); throw error; });
         const loc = result.headers && result.headers.location;
         if (loc && [301, 302, 303, 307, 308].indexOf(result.status) >= 0 && redirects < 5) {
-            const next = new URL(loc, url).toString();
+            const next = urlLib.resolve(url, loc);
             const keepBody = result.status === 307 || result.status === 308;
             return this.request(next, Object.assign({}, opts,
                 keepBody ? {} : { method: 'GET', body: null }), redirects + 1);

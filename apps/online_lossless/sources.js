@@ -23,7 +23,8 @@ const obj = v => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
 /* ---------------- matching ---------------- */
 const VERSION_WORDS = ['live', 'remix', 'dj', 'cover', '伴奏', '现场', '翻唱', '纯音乐', 'karaoke'];
 function matchKey(s) {
-    return String(s || '').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
+    // explicit punctuation class: \p{...} does not parse on the car's Node 8
+    return String(s || '').toLowerCase().replace(/[\s!-/:-@\[-`{-~，。、；：？！·…—「」『』《》〈〉【】（）［］｛｝“”‘’～￥]+/g, '');
 }
 function sameArtist(a, b) {
     const ka = matchKey(a), kb = matchKey(b);
@@ -88,7 +89,19 @@ class Kugou {
                 }), dfid: '' };
             this.saveId();
         }
-        this.mid = BigInt('0x' + md5hex(this.id.guid)).toString();
+        this.mid = (function (hex) { // hex -> decimal string, no BigInt (car Node 8)
+            let dec = '0';
+            for (const ch of hex) {
+                let carry = parseInt(ch, 16), out = '';
+                for (let i = dec.length - 1; i >= 0; i--) {
+                    const v = (dec.charCodeAt(i) - 48) * 16 + carry;
+                    out = String(v % 10) + out; carry = Math.floor(v / 10);
+                }
+                while (carry) { out = String(carry % 10) + out; carry = Math.floor(carry / 10); }
+                dec = out.replace(/^0+(?=\d)/, '');
+            }
+            return dec;
+        })(md5hex(this.id.guid));
     }
     saveId() { try { fs.writeFileSync(this.idFile, JSON.stringify(this.id)); } catch (_) {} }
     headers(dfid, time, extra) {
@@ -113,7 +126,7 @@ class Kugou {
             const o = obj(it);
             return { source: '酷狗', title: str(o.songname), artist: str(o.singername),
                 duration: num(o.duration), hash: str(o.hash).toLowerCase(),
-                sqhash: str(o.sqhash), sqsize: num(o.sqfilesize), pay: num(o.pay_type_sq),
+                sqhash: str(o.sqhash).toLowerCase(), sqsize: num(o.sqfilesize), pay: num(o.pay_type_sq),
                 albumId: str(o.album_id) || '0', albumAudioId: str(o.album_audio_id) || '0' };
         }).filter(c => c.title && c.hash && c.sqhash && c.sqsize >= 1000000)
             .sort((a, b) => a.pay - b.pay);
@@ -156,12 +169,12 @@ class Kugou {
         const dfid = await this.register();
         const time = Math.floor(Date.now() / 1000);
         const params = { dfid, mid: this.mid, uuid: '-', appid: '3116', clientver: '11440',
-            clienttime: String(time), album_id: cand.albumId, area_code: '1', hash: cand.hash,
+            clienttime: String(time), album_id: cand.albumId, area_code: '1', hash: cand.sqhash || cand.hash,
             ssa_flag: 'is_fromtrack', version: '11436', page_id: '967177915', quality: 'flac',
             album_audio_id: cand.albumAudioId, behavior: 'play', pid: '411', cmd: '26',
             pidversion: '3001', IsFreePart: '0', ppage_id: '356753938,823673182,967485191',
             cdnBackup: '1', kcard: '0', module: '',
-            key: md5hex(cand.hash + '185672dd44712f60bb1736df5a377e82' + '3116' + this.mid + '0') };
+            key: md5hex((cand.sqhash || cand.hash) + '185672dd44712f60bb1736df5a377e82' + '3116' + this.mid + '0') };
         params.signature = kgSign(params, '');
         const root = obj(await this.up.json('https://gateway.kugou.com/v5/url?' + qs(params),
             { headers: this.headers(dfid, time, { 'x-router': 'trackercdn.kugou.com' }) }));

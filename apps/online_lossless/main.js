@@ -21,7 +21,8 @@ const { Player } = require('./player');
 const { Companion } = require('./companion');
 
 const W = 1600, H = 520;
-const IMG_LIST = 23421;
+const IMG_LEFT = 23421, IMG_RIGHT = 23422; // frame uploaded in two halves:
+// a single 1600px pixmap can exceed the renderer's texture limit and show blank
 // Spotify-style layout: black sidebar, playlist in the middle, big cover
 // panel on the right, player bar along the bottom. Spotify green accent.
 const GREEN = '#1db954', BG = '#121212', PANEL = '#181818', CARD = '#232323';
@@ -42,7 +43,8 @@ mgu.run({
     async start(ctx) {
         const { ui, settings, log } = ctx;
         const cacheDir = path.join(ctx.dataDir, 'cache');
-        try { fs.mkdirSync(cacheDir, { recursive: true }); } catch (_) {}
+        try { fs.mkdirSync(ctx.dataDir); } catch (_) {}
+        try { fs.mkdirSync(cacheDir); } catch (_) {} // no {recursive} on car Node 8
         const uplink = new Uplink(ctx.dataDir, log);
         const sources = new Sources(uplink, ctx.dataDir, log);
         const player = new Player(ctx.signals, log);
@@ -240,7 +242,7 @@ mgu.run({
                       { title: fallback.title,
                         url: 'https://open.spotify.com/track/' + fallback.spotifyId } : null } : null,
         }, log);
-        companion.start();
+        try { companion.start(); } catch (e) { log.warn('[lossless] companion: ' + (e.message || e)); }
 
         /* ---------- buttons ---------- */
         function updateButtons() {
@@ -519,10 +521,18 @@ mgu.run({
                 if (key !== frameKey) {
                     if (!frameSurface) frameSurface = font.surface(W, H, BG);
                     paintFrame(frameSurface, now, badge, status);
-                    setImage(IMG_LIST, W, H, frameSurface.d);
+                    const half = W / 2;
+                    [IMG_LEFT, IMG_RIGHT].forEach((id, part) => {
+                        const tile = Buffer.alloc(half * H * 4);
+                        for (let y = 0; y < H; y++)
+                            frameSurface.d.copy(tile, y * half * 4,
+                                (y * W + part * half) * 4, (y * W + (part + 1) * half) * 4);
+                        setImage(id, half, H, tile, false);
+                    });
                     frameKey = key;
                 }
-                cv.image(IMG_LIST, 0, 0, W, H);
+                cv.image(IMG_LEFT, 0, 0, W / 2, H);
+                cv.image(IMG_RIGHT, W / 2, 0, W / 2, H);
                 addTargets(cv);
             } catch (e) {
                 cv.clear(BG);
