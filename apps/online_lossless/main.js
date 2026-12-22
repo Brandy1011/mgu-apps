@@ -229,7 +229,7 @@ mgu.run({
                     const kind = (cached.kind || 'flac') === 'lossy' ? 'lossy' : 'flac';
                     try { await tryKind(kind, item, true); }
                     catch (e) {
-                        if (token !== playToken) return;
+                        if (token !== playToken || (e && e.message === '已切歌')) return;
                         log.warn('[lossless] cached play: ' + (e.message || e));
                         await tryKind(kind, item, true); // one player retry, still no download
                     }

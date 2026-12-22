@@ -254,6 +254,18 @@ function req(method, p, body) {
     assert.strictEqual(stuck.seen.playFiles.length, 2, 'stripped retry after still clock');
     assert.ok(stuck.seen.staged[1].slice(42).equals(audioBytes), 'retry staged stripped copy');
     await p2.stop(false);
+    // concurrent play (double-tap cached song): superseded call must reject
+    // as 已切歌, never crash on current.durationSec of a nulled current
+    tick = 0;
+    const conc = fakeSignals(() => (tick++ * 250), 'PLAYING');
+    const p3 = new Player(conc.signals, console, fastOpts);
+    const first = p3.play(taggedFile, 270).then(() => 'ok', e => e.message);
+    const second = p3.play(taggedFile, 270).then(() => 'ok', e => e.message);
+    const outcomes = await Promise.all([first, second]);
+    assert.ok(outcomes.indexOf('ok') >= 0, 'one concurrent play succeeds: ' + outcomes);
+    assert.ok(outcomes.every(o => o === 'ok' || o === '已切歌'),
+        'superseded play is clean, no duration crash: ' + outcomes);
+    await p3.stop(false);
 
     fs.readdirSync(dlDir).forEach(f => fs.unlinkSync(path.join(dlDir, f)));
     fs.rmdirSync(dlDir);

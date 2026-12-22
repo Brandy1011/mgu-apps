@@ -34,6 +34,7 @@ function sameArtist(a, b) {
     return latin(a) !== latin(b) && !/[a-z]/i.test(latin(a) ? b : a);
 }
 function fits(cand, title, artist, duration) {
+    if (!cand) return false;
     const ct = String(cand.title || '').toLowerCase(), tt = String(title || '').toLowerCase();
     for (const w of VERSION_WORDS) if (ct.indexOf(w) >= 0 && tt.indexOf(w) < 0) return false;
     const kct = matchKey(cand.title), ktt = matchKey(title);
@@ -371,7 +372,8 @@ class Sources {
             catch (e) { this.log.warn('[lossless] ' + name + ' search: ' + (e.message || e)); return []; }
         }));
         const seen = new Map(), out = [];
-        settled.forEach(list => list.forEach(c => {
+        settled.forEach(list => (list || []).forEach(c => {
+            if (!c || !c.title) return;
             const key = matchKey(c.title) + '|' + matchKey(c.artist) + '|' + Math.round(c.duration / 4);
             if (seen.has(key)) { seen.get(key).also.push(c); return; }
             c.also = [];
@@ -481,7 +483,8 @@ class Sources {
         finally { if (this.inflight[destFile] === job) delete this.inflight[destFile]; }
     }
     async _download(cand, destFile, onProgress, lossy) {
-        const tries = [cand].concat(cand.also || []);
+        const tries = [cand].concat((cand && cand.also) || []).filter(Boolean);
+        if (!tries.length) throw new Error(lossy ? '没有有损音源' : '没有无损');
         let lastError = lossy ? '没有有损音源' : '没有无损';
         const linkSets = await Promise.all(tries.map(async c => {
             try {
@@ -499,8 +502,8 @@ class Sources {
                 try {
                     const headers = c.source === '咪咕' ? MIGU_HEADERS : {};
                     await this._downloadUrl(link, part, headers, c.source, onProgress);
-                    const info = lossy ? verifyLossyFile(part, c.duration || cand.duration)
-                                       : verifyFlacFile(part, c.duration || cand.duration);
+                    const dur = c.duration || (cand && cand.duration) || 0;
+                    const info = lossy ? verifyLossyFile(part, dur) : verifyFlacFile(part, dur);
                     if (!info) throw new Error(lossy ? '不是完整歌曲' : '不是真无损');
                     fs.renameSync(part, destFile);
                     return { source: c.source, bits: info.bits, rate: info.rate, seconds: info.seconds,

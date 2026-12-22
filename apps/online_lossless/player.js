@@ -83,6 +83,7 @@ class Player {
         this.onEnded = null;      // callback when the track finishes by itself
         this.watchTimer = null;
         this.uncertain = false;
+        this.playGen = 0; // superseded play() calls must not touch current
         // A cold cached FLAC can take seconds to start while the media
         // engine scans tags/picture and the disk is busy with prefetch
         // downloads; 3 s of still clock was declaring live starts dead.
@@ -183,13 +184,18 @@ class Player {
      * after which the clock stands still and the start is declared dead.
      * Returns { proof, elapsed, state, samples }.
      */
-    async observe() {
-        const endMs = this.current.durationSec > 0 ?
-            this.current.durationSec * 1000 : Infinity;
+    async observe(current, gen) {
+        const cur = current || this.current;
+        const durationSec = cur && cur.durationSec > 0 ? cur.durationSec : 0;
+        const endMs = durationSec > 0 ? durationSec * 1000 : Infinity;
         let last = null, elapsed = null, state = null, kicked = 0;
         const samples = [];
         for (let t = 0; t < this.observeMs && !this.playerError; t += this.sampleMs) {
+            if (gen !== undefined && gen !== this.playGen)
+                return { proof: false, superseded: true, elapsed, state, samples };
             await delay(this.sampleMs);
+            if (gen !== undefined && gen !== this.playGen)
+                return { proof: false, superseded: true, elapsed, state, samples };
             const now = await this.playerTime();
             samples.push(now);
             // elapsed is ms; a clock already at the end means the item ran
@@ -222,9 +228,13 @@ class Player {
      */
     async play(file, durationSec) {
         if (this.uncertain) throw new Error('音频通道此前未确认，请重启应用');
-        await this.stop(false);
+        const gen = ++this.playGen;
+        const stale = () => gen !== this.playGen;
+        await this.stop(false, true);
+        if (stale()) throw new Error('已切歌');
         await this.proxies();
         await this.ensureIds();
+        if (stale()) throw new Error('已切歌');
         this.current = { file, tmpFile: null, tmpDir: null,
             startedAt: Date.now(), pausedAt: 0, pausedTotal: 0, durationSec: durationSec || 0 };
         // Connection order differs per channel in the reports: Overlay wants
@@ -234,6 +244,7 @@ class Player {
         // cover/tags choking the BMW parser cannot kill a cached song.
         let lastWhy = '';
         for (const attempt of [{ late: true, strip: false }, { late: false, strip: true }]) {
+            if (stale()) throw new Error('已切歌');
             this.playerError = null;
             this.unstage();
             let staged;
@@ -243,12 +254,18 @@ class Player {
                 this.log.warn('[lossless] stage: ' + lastWhy);
                 continue;
             }
+            if (stale()) {
+                try { fs.unlinkSync(staged.target); } catch (_) {}
+                try { fs.rmdirSync(staged.dir); } catch (_) {}
+                throw new Error('已切歌');
+            }
             this.current.tmpFile = staged.target;
             this.current.tmpDir = staged.dir;
             if (!attempt.late) {
                 await this.button('STOP');
                 try { await this.link(); } catch (e) { this.log.warn('[lossless] link: ' + e.message); }
             }
+            if (stale()) throw new Error('已切歌');
             let played;
             try { played = await this.call(this.player, 'playFile', { path: staged.target, languageCode: 0 }); }
             catch (e) { played = { error: e.message }; }
@@ -261,7 +278,8 @@ class Player {
             if (attempt.late) {
                 try { await this.link(); } catch (e) { this.log.warn('[lossless] link: ' + e.message); }
             }
-            const seen = await this.observe();
+            const seen = await this.observe(this.current, gen);
+            if (stale() || seen.superseded) throw new Error('已切歌');
             if (seen.proof) {
                 // Align progress/lyrics with the player's own clock, not
                 // with when we asked: a slow start is not song progress.
@@ -279,20 +297,22 @@ class Player {
         }
         // Silent with a still clock is a failure, not playback: say so
         // instead of showing 播放中.
-        await this.stop(false);
+        if (!stale()) await this.stop(false, true);
         throw new Error(lastWhy || '宝马播放器没出声（时钟不动）');
     }
     watch() {
         clearInterval(this.watchTimer);
+        const cur = this.current;
         this.watchTimer = setInterval(async () => {
-            if (!this.current || this.current.pausedAt) return;
+            if (!cur || this.current !== cur || cur.pausedAt) return;
             if (this.playerError) {
                 const cb = this.onEnded; await this.stop(false);
-                if (cb) cb(new Error('播放出错'));
+                if (cb && this.current !== cur) cb(new Error('播放出错'));
                 return;
             }
             const elapsed = this.positionSec();
-            if (this.current.durationSec > 0 && elapsed >= this.current.durationSec + 2) {
+            const durationSec = cur.durationSec || 0;
+            if (durationSec > 0 && elapsed >= durationSec + 2) {
                 const cb = this.onEnded; await this.stop(false);
                 if (cb) cb(null);
             }
@@ -317,7 +337,8 @@ class Player {
         this.current.pausedAt = 0;
     }
     /** Stop playback; disconnect only our own connection. keepLink for track changes. */
-    async stop(disconnect) {
+    async stop(disconnect, keepGen) {
+        if (!keepGen) this.playGen++;
         clearInterval(this.watchTimer); this.watchTimer = null;
         const had = !!this.current;
         this.unstage();
