@@ -74,14 +74,30 @@ mgu.run({
             if (hit && fs.existsSync(path.join(cacheDir, hit.file))) return hit;
             return null;
         }
+        // Best cached copy of a song, FLAC before lossy. A cached song must
+        // play straight from disk: no search, no re-download, ever.
+        function cacheFindAny(item) {
+            return cacheFind(item, 'flac') || cacheFind(item, 'lossy');
+        }
         function cacheAdd(item, file, info) {
             const kind = info.kind || 'flac';
-            cacheIndex = cacheIndex.filter(e => !(e.key === cacheKey(item) &&
-                (e.kind || 'flac') === kind));
-            cacheIndex.push({ key: cacheKey(item), kind, title: item.title, artist: item.artist,
+            // One entry per song: a FLAC supersedes the lossy copy (the
+            // cache list showed the same song twice), and a lossy copy is
+            // never stored next to a FLAC we already have.
+            if (kind === 'lossy' && cacheFind(item, 'flac'))
+                return { key: cacheKey(item), kind, title: item.title, artist: item.artist,
+                    duration: item.duration, file: path.basename(file), bytes: info.bytes,
+                    source: info.source, bits: info.bits, rate: info.rate };
+            cacheIndex.filter(e => e.key === cacheKey(item) &&
+                (e.kind || 'flac') !== kind).forEach(e => {
+                try { fs.unlinkSync(path.join(cacheDir, e.file)); } catch (_) {}
+            });
+            cacheIndex = cacheIndex.filter(e => e.key !== cacheKey(item));
+            const entry = { key: cacheKey(item), kind, title: item.title, artist: item.artist,
                 album: item.album || '', cover: item.cover || '',
                 duration: item.duration, file: path.basename(file), bytes: info.bytes,
-                source: info.source, bits: info.bits, rate: info.rate, at: Date.now() });
+                source: info.source, bits: info.bits, rate: info.rate, at: Date.now() };
+            cacheIndex.push(entry);
             // evict oldest beyond the cap, never the playing track
             let total = cacheIndex.reduce((n, e) => n + (e.bytes || 0), 0);
             cacheIndex.sort((a, b) => a.at - b.at);
@@ -93,6 +109,7 @@ mgu.run({
                 cacheIndex.shift();
             }
             saveIndex();
+            return entry;
         }
 
         /* ---------- Spotify web playlist ---------- */
@@ -146,26 +163,43 @@ mgu.run({
             let item = queue[idx];
             lastError = '';
             // Download (or reuse cache) and play one kind; throws on failure.
-            async function tryKind(kind, cand) {
+            // cachedOnly: the song is already on disk - playing it must not
+            // search or download anything (a player hiccup used to fall
+            // through to searching + downloading a lossy copy of a cached
+            // FLAC, which is exactly the wait the user complained about).
+            async function tryKind(kind, cand, cachedOnly) {
                 let hit = cacheFind(cand, kind);
+                const wasCached = !!hit;
+                if (!hit && cachedOnly) throw new Error('缓存文件没了');
                 if (!hit) {
                     busy = (kind === 'lossy' ? '正在下载有损：' : '正在下载无损：') + cand.title;
                     const file = path.join(cacheDir,
                         crypto.createHash('md5').update(cacheKey(cand)).digest('hex') +
                         (kind === 'lossy' ? '.mp3' : '.flac'));
+                    // Cover rides along with the download instead of after it.
+                    const coverPromise = loadCover(cand, null).catch(() => null);
                     const info = await sources.download(cand, file, (source, got, total) => {
                         download = { title: cand.title, source, got, total };
                     }, kind === 'lossy');
                     download = null;
                     if (token !== playToken) throw new Error('已切歌');
-                    cacheAdd(cand, file, info);
-                    hit = cacheFind(cand, kind);
+                    hit = cacheAdd(cand, file, info);
                     say('已下载 ' + info.source + (kind === 'lossy' ? ' 有损 ' :
                         ' FLAC ' + info.bits + 'bit/' + (info.rate / 1000) + 'kHz ') + mb(info.bytes));
+                    // Tag before first play so the cluster shows the cover,
+                    // but never let a slow cover hold the music hostage.
+                    const cover = await Promise.race([coverPromise,
+                        new Promise(r => setTimeout(() => r(null), 2500))]);
+                    try { await ensureTagged(cand, hit, cover); }
+                    catch (e) { log.warn('[lossless] tag: ' + (e.message || e)); }
+                } else if (hit.tagged && hit.meta) {
+                    loadCover(cand, hit, true).catch(() => {}); // local file only
+                } else {
+                    // Cached but untagged: play now, tag in the background
+                    // for next time instead of searching/fetching first.
+                    ensureTagged(cand, hit).catch(e =>
+                        log.warn('[lossless] tag: ' + (e.message || e)));
                 }
-                busy = '正在准备封面：' + cand.title;
-                try { await ensureTagged(cand, hit); }
-                catch (e) { log.warn('[lossless] tag: ' + (e.message || e)); }
                 if (token !== playToken) throw new Error('已切歌');
                 busy = '正在播放：' + cand.title;
                 await player.play(path.join(cacheDir, hit.file), cand.duration || hit.duration);
@@ -173,6 +207,24 @@ mgu.run({
                 item.source = hit.source || cand.source;
             }
             try {
+                // Cache first, before any search/resolve: a song on disk
+                // plays immediately and a failure stays a failure - it
+                // never turns into a search + lossy re-download.
+                const cached = cacheFindAny(item);
+                if (cached) {
+                    const kind = (cached.kind || 'flac') === 'lossy' ? 'lossy' : 'flac';
+                    try { await tryKind(kind, item, true); }
+                    catch (e) {
+                        if (token !== playToken) return;
+                        log.warn('[lossless] cached play: ' + (e.message || e));
+                        await tryKind(kind, item, true); // one player retry, still no download
+                    }
+                    if (token !== playToken) return;
+                    fallback = null; busy = ''; lastError = '';
+                    prefetchNext();
+                    updateButtons();
+                    return;
+                }
                 let cand = item;
                 if (item.spotify && !item.hash && !item.rid && !item.contentId) {
                     busy = '正在找无损：' + item.title;
@@ -226,8 +278,11 @@ mgu.run({
          * car Spotify). Without these the cluster showed a placeholder
          * cover and no lyrics while this app played. */
         let currentCover = null; // { key, img:{width,height,data} }
-        async function ensureTagged(cand, hit) {
-            const file = path.join(cacheDir, hit.file);
+        // Cover from the local .cover file, else one fetch from the
+        // candidate's own URLs (or the URL stored in the cache index).
+        // No three-source search here: that search sat in front of every
+        // cached play whose candidate carried no cover URL.
+        async function loadCover(cand, hit, localOnly) {
             const coverFile = path.join(cacheDir,
                 crypto.createHash('md5').update(cacheKey(cand)).digest('hex') + '.cover');
             let cover = null;
@@ -236,14 +291,10 @@ mgu.run({
                 const mime = coverLib.imageKind(buf);
                 if (mime) cover = { buf, mime };
             } catch (_) {}
-            if (!cover) {
+            if (!cover && !localOnly) {
                 let src = cand;
-                if (!coverLib.coverUrls(src).length && !hit.tagged) {
-                    const found = await sources.search(cand.title + ' ' + cand.artist, true)
-                        .catch(() => []);
-                    src = found.find(c => fits(c, cand.title, cand.artist, cand.duration)) || cand;
-                    if (src.album && !cand.album) cand.album = src.album;
-                }
+                if (!coverLib.coverUrls(src).length && hit && hit.cover)
+                    src = { cover: hit.cover, also: cand.also || [] };
                 cover = await coverLib.fetchCover(uplink, src, log);
                 if (cover) try { fs.writeFileSync(coverFile, cover.buf); } catch (_) {}
             }
@@ -255,6 +306,11 @@ mgu.run({
                         currentCover = { key: cacheKey(cand), img };
                 } catch (e) { log.warn('[lossless] cover decode: ' + (e.message || e)); }
             }
+            return cover;
+        }
+        async function ensureTagged(cand, hit, cover) {
+            const file = path.join(cacheDir, hit.file);
+            if (cover === undefined) cover = await loadCover(cand, hit);
             if (!hit.meta || (cover && !hit.tagged)) {
                 await coverLib.retag(file,
                     { title: cand.title, artist: cand.artist, album: cand.album || hit.album || '' },
@@ -262,7 +318,7 @@ mgu.run({
                 hit.meta = 1;
                 if (cover) hit.tagged = 1;
                 if (cand.album) hit.album = cand.album;
-                saveIndex();
+                if (cacheIndex.indexOf(hit) >= 0) saveIndex();
             }
         }
         const SHARED = '/tmp/mgu-nowplaying.json';
@@ -293,18 +349,39 @@ mgu.run({
             } catch (_) {} finally { sharing = false; }
         }, 1000);
         let prefetching = false;
+        // While a song plays, fetch the next two queue entries in the
+        // background (Spotify entries resolved too), so skipping ahead
+        // starts from cache instead of a fresh ~30MB wait. Sequential on
+        // purpose: parallel prefetches would fight over the hotspot.
         async function prefetchNext() {
-            const next = queue[currentIdx + 1];
-            if (!next || prefetching || next.spotify || cacheFind(next)) return;
+            if (prefetching) return;
             prefetching = true;
             try {
-                const file = path.join(cacheDir,
-                    crypto.createHash('md5').update(cacheKey(next)).digest('hex') + '.flac');
-                const info = await sources.download(next, file, null);
-                cacheAdd(next, file, info);
-                log.info('[lossless] prefetched ' + next.title);
-            } catch (e) { log.warn('[lossless] prefetch: ' + (e.message || e)); }
-            prefetching = false;
+                for (let ahead = 1; ahead <= 2; ahead++) {
+                    const idx = currentIdx + ahead;
+                    const next = queue[idx];
+                    if (!next || cacheFindAny(next)) continue;
+                    let cand = next;
+                    try {
+                        if (next.spotify && !next.hash && !next.rid && !next.contentId) {
+                            cand = await resolveSpotify(next);
+                            if (!cand) continue;
+                            if (queue[idx] === next) queue[idx] = cand;
+                        }
+                        if (cacheFindAny(cand)) continue;
+                        const base = path.join(cacheDir,
+                            crypto.createHash('md5').update(cacheKey(cand)).digest('hex'));
+                        try {
+                            const info = await sources.download(cand, base + '.flac', null);
+                            cacheAdd(cand, base + '.flac', info);
+                        } catch (_) {
+                            const info = await sources.download(cand, base + '.mp3', null, true);
+                            cacheAdd(cand, base + '.mp3', info);
+                        }
+                        log.info('[lossless] prefetched ' + cand.title);
+                    } catch (e) { log.warn('[lossless] prefetch: ' + (e.message || e)); }
+                }
+            } finally { prefetching = false; }
         }
         player.onEnded = err => {
             clearShared();
@@ -462,13 +539,16 @@ mgu.run({
         }
         function listItems() {
             if (mode === 'QUEUE') return queue.map((q, i) => ({ item: q, queueIdx: i,
-                right: i === currentIdx ? (player.playing ? '播放中' : player.paused ? '已暂停' : lastError || '') : (cacheFind(q) ? '已缓存' : '') }));
-            if (mode === 'CACHE') return cacheIndex.slice().reverse().map(e => ({
+                right: i === currentIdx ? (player.playing ? '播放中' : player.paused ? '已暂停' : lastError || '') : (cacheFindAny(q) ? '已缓存' : '') }));
+            if (mode === 'CACHE') return cacheIndex.slice()
+                .sort((a, b) => (b.at || 0) - (a.at || 0))
+                .filter((e, i, all) => all.findIndex(x => x.key === e.key) === i)
+                .map(e => ({
                 item: { title: e.title, artist: e.artist, album: e.album || '', cover: e.cover || '', duration: e.duration, source: e.source },
                 right: ((e.kind || 'flac') === 'lossy' ? '有损 ' : e.bits + 'bit ') + mb(e.bytes || 0) }));
             if (mode === 'SPOTIFY') return spotify.tracks.map(t => ({ item: t,
-                right: cacheFind(t) ? '已缓存' : 'Spotify' }));
-            return results.map(r => ({ item: r, right: cacheFind(r) ? '已缓存' : r.source }));
+                right: cacheFindAny(t) ? '已缓存' : 'Spotify' }));
+            return results.map(r => ({ item: r, right: cacheFindAny(r) ? '已缓存' : r.source }));
         }
         const MODES = [['RESULTS', '搜索结果'], ['QUEUE', '播放队列'], ['CACHE', '已缓存'], ['SPOTIFY', 'Spotify 歌单']];
         function paintFrame(s, now, badge, status) {

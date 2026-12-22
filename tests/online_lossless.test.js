@@ -144,6 +144,48 @@ function req(method, p, body) {
     assert.ok(mp3.slice(mp3.length - audio.length).equals(audio), 'mp3 audio untouched');
     fs.readdirSync(tagDir).forEach(f => fs.unlinkSync(path.join(tagDir, f)));
     fs.rmdirSync(tagDir);
+    // download: 4 parallel Range chunks when the CDN honours Range,
+    // plain single stream when it does not; bytes verified either way
+    const dlDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lossless-dl-'));
+    const song = Buffer.concat([flacHead(16, 44100, 268),
+        Buffer.alloc(5 * 1024 * 1024, 0x33)]);
+    const cand = { source: '酷狗', title: '江南', artist: '林俊杰', duration: 268, hash: 'x' };
+    let active = 0, maxActive = 0, rangeCalls = 0;
+    const rangeUp = { request: async (url, opts) => {
+        const m = /bytes=(\d+)-(\d+)/.exec((opts.headers || {}).Range || '');
+        if (!opts.streamTo) { // probe
+            return { status: 206, body: song.slice(0, 1),
+                headers: { 'content-range': 'bytes 0-0/' + song.length } };
+        }
+        rangeCalls++; active++; maxActive = Math.max(maxActive, active);
+        await new Promise(r => setTimeout(r, 30));
+        const slice = song.slice(Number(m[1]), Number(m[2]) + 1);
+        opts.streamTo.write(slice);
+        if (opts.onProgress) opts.onProgress(slice.length, slice.length);
+        active--;
+        return { status: 206, headers: {}, body: null, bytes: slice.length };
+    } };
+    const dlSources = new Sources(rangeUp, dlDir, console);
+    dlSources.byName['酷狗'] = { links: async () => ['https://cdn.example/x.flac'] };
+    const dlFile = path.join(dlDir, 'x.flac');
+    const dlInfo = await dlSources.download(cand, dlFile, null);
+    assert.strictEqual(dlInfo.bytes, song.length);
+    assert.ok(fs.readFileSync(dlFile).equals(song), 'ranged download byte-identical');
+    assert.strictEqual(rangeCalls, 4, 'four range chunks');
+    assert.ok(maxActive > 1, 'chunks in parallel');
+    // server ignores Range (probe dies on maxBody): plain stream fallback
+    const plainUp = { request: async (url, opts) => {
+        if (!opts.streamTo) { const e = new Error('文件太大'); e.code = 'TOO_LARGE'; throw e; }
+        opts.streamTo.write(song);
+        return { status: 200, headers: {}, body: null, bytes: song.length };
+    } };
+    const plainSources = new Sources(plainUp, dlDir, console);
+    plainSources.byName['酷狗'] = { links: async () => ['https://cdn.example/x.flac'] };
+    const plainFile = path.join(dlDir, 'y.flac');
+    await plainSources.download(cand, plainFile, null);
+    assert.ok(fs.readFileSync(plainFile).equals(song), 'plain fallback byte-identical');
+    fs.readdirSync(dlDir).forEach(f => fs.unlinkSync(path.join(dlDir, f)));
+    fs.rmdirSync(dlDir);
     await new Promise(r => setTimeout(r, 200));
     const health = await req('GET', '/.mgu-lossless-health');
     assert.strictEqual(health.status, 200);

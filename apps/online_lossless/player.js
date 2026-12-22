@@ -89,7 +89,11 @@ class Player {
         const dir = fs.mkdtempSync(path.join(this.tmp, 'online-lossless-'));
         fs.chmodSync(dir, 0o755);
         const target = path.join(dir, 'track' + (path.extname(file) || '.flac'));
-        fs.copyFileSync(file, target);
+        // Hard link when possible: copying ~30MB on every cached play was
+        // pure wait. The cache file is only ever replaced by rename, so a
+        // linked staged file can never be mutated under the player.
+        try { fs.linkSync(file, target); }
+        catch (_) { fs.copyFileSync(file, target); }
         fs.chmodSync(target, 0o644);
         return { dir, target };
     }
@@ -147,8 +151,8 @@ class Player {
             }
             this.current.startedAt = Date.now();
             let last = null;
-            for (let t = 0; t < 3000 && !this.playerError && !proof; t += 500) {
-                await delay(500);
+            for (let t = 0; t < 3000 && !this.playerError && !proof; t += 250) {
+                await delay(250);
                 const now = await this.playerTime();
                 // elapsed is ms; a clock already at the end means the item
                 // ran through with no audio route, not that it is playing

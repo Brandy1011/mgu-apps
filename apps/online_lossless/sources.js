@@ -361,6 +361,7 @@ class Sources {
         this.kuwo = new Kuwo(uplink);
         this.migu = new Migu(uplink);
         this.byName = { '酷狗': this.kugou, '酷我': this.kuwo, '咪咕': this.migu };
+        this.inflight = {}; // destFile -> promise: prefetch vs tap-to-play
     }
     /** Search all three; merged, de-duplicated by title+artist+duration. */
     async search(keyword, lossy) {
@@ -379,33 +380,125 @@ class Sources {
         return out.slice(0, 40);
     }
     /**
+     * Download one URL to part. FLACs are ~30MB over a phone hotspot and a
+     * single connection is often per-connection throttled by the CDN, so
+     * when the server honours Range the file is fetched in 4 parallel
+     * chunks into one file; any doubt falls back to the plain stream.
+     */
+    async _downloadUrl(link, part, headers, source, onProgress) {
+        const progress = (got, total) => { if (onProgress) onProgress(source, got, total); };
+        let total = 0;
+        try {
+            const probe = await this.up.request(link, {
+                headers: Object.assign({}, headers, { Range: 'bytes=0-0' }),
+                timeoutMs: 15000, maxBody: 64 * 1024 });
+            const m = /bytes\s+0-0\/(\d+)/.exec(
+                String((probe.headers || {})['content-range'] || ''));
+            if (probe.status === 206 && m) total = Number(m[1]);
+        } catch (_) { total = 0; } // range refused/ignored: plain stream below
+        if (total >= 4 * 1024 * 1024) {
+            try {
+                await this._downloadRanges(link, part, headers, total, progress);
+                return;
+            } catch (e) {
+                this.log.warn('[lossless] ranged download failed, plain retry: ' +
+                    (e.message || e));
+                try { fs.unlinkSync(part); } catch (_) {}
+            }
+        }
+        const ws = fs.createWriteStream(part);
+        const done = new Promise((resolve, reject) => {
+            ws.on('finish', resolve); ws.on('error', reject);
+        });
+        done.catch(() => {});
+        try {
+            const r = await this.up.request(link, { headers, streamTo: ws,
+                timeoutMs: 180000, maxBody: 300 * 1024 * 1024,
+                onProgress: progress });
+            ws.end(); await done;
+            if (r.status < 200 || r.status >= 300) throw new Error('HTTP ' + r.status);
+        } catch (e) {
+            try { ws.destroy(); } catch (_) {}
+            throw e;
+        }
+    }
+    async _downloadRanges(link, part, headers, total, progress) {
+        const CHUNKS = 4;
+        fs.writeFileSync(part, '');
+        const fd = fs.openSync(part, 'r+');
+        try { fs.ftruncateSync(fd, total); } finally { fs.closeSync(fd); }
+        const got = new Array(CHUNKS).fill(0);
+        const report = () => progress(got.reduce((a, b) => a + b, 0), total);
+        const chunk = async i => {
+            const start = Math.floor(total * i / CHUNKS);
+            const end = Math.floor(total * (i + 1) / CHUNKS) - 1;
+            let lastError = null;
+            for (let attempt = 0; attempt < 2; attempt++) {
+                got[i] = 0;
+                const ws = fs.createWriteStream(part, { flags: 'r+', start });
+                const done = new Promise((resolve, reject) => {
+                    ws.on('finish', resolve); ws.on('error', reject);
+                });
+                done.catch(() => {});
+                try {
+                    const r = await this.up.request(link, {
+                        headers: Object.assign({}, headers,
+                            { Range: 'bytes=' + start + '-' + end }),
+                        streamTo: ws, timeoutMs: 120000,
+                        maxBody: (end - start + 1) + 1024,
+                        onProgress: n => { got[i] = n; report(); } });
+                    ws.end(); await done;
+                    if (r.status !== 206) throw new Error('HTTP ' + r.status);
+                    if (r.bytes !== end - start + 1)
+                        throw new Error('分片不完整 ' + r.bytes + '/' + (end - start + 1));
+                    got[i] = r.bytes; report();
+                    return;
+                } catch (e) {
+                    lastError = e;
+                    try { ws.destroy(); } catch (_) {}
+                }
+            }
+            throw lastError || new Error('分片下载失败');
+        };
+        await Promise.all([0, 1, 2, 3].map(chunk));
+        if (fs.statSync(part).size !== total) throw new Error('下载不完整');
+    }
+    /**
      * Download a candidate to destFile, trying its own source first, then the
      * same song from the other sources. Only bytes passing verifyFlac count.
+     * Link resolution for every source runs in parallel up front, so a slow
+     * source no longer serialises ahead of the download itself.
      * onProgress(sourceName, got, total). Resolves { source, bits, rate, bytes }.
      */
     async download(cand, destFile, onProgress, lossy) {
+        // Single-flight per destination: skipping to the song being
+        // prefetched must join that download, not start a second writer
+        // on the same .part file.
+        if (this.inflight[destFile]) return this.inflight[destFile];
+        const job = this._download(cand, destFile, onProgress, lossy);
+        this.inflight[destFile] = job;
+        try { return await job; }
+        finally { if (this.inflight[destFile] === job) delete this.inflight[destFile]; }
+    }
+    async _download(cand, destFile, onProgress, lossy) {
         const tries = [cand].concat(cand.also || []);
         let lastError = lossy ? '没有有损音源' : '没有无损';
-        for (const c of tries) {
-            let links = [];
-            try { links = lossy ? await this.byName[c.source].linksLossy(c)
-                                : await this.byName[c.source].links(c); }
-            catch (e) { lastError = c.source + '：' + (e.message || e); continue; }
-            for (const link of links) {
+        const linkSets = await Promise.all(tries.map(async c => {
+            try {
+                return lossy ? await this.byName[c.source].linksLossy(c)
+                             : await this.byName[c.source].links(c);
+            } catch (e) {
+                lastError = c.source + '：' + (e.message || e);
+                return [];
+            }
+        }));
+        for (let i = 0; i < tries.length; i++) {
+            const c = tries[i];
+            for (const link of linkSets[i]) {
                 const part = destFile + '.part';
-                let ws = null;
                 try {
-                    ws = fs.createWriteStream(part);
-                    const done = new Promise((resolve, reject) => {
-                        ws.on('finish', resolve); ws.on('error', reject);
-                    });
-                    done.catch(() => {}); // awaited below; guard the throw-before-await path
                     const headers = c.source === '咪咕' ? MIGU_HEADERS : {};
-                    const r = await this.up.request(link, { headers, streamTo: ws,
-                        timeoutMs: 120000, maxBody: 300 * 1024 * 1024,
-                        onProgress: (got, total) => onProgress && onProgress(c.source, got, total) });
-                    ws.end(); await done;
-                    if (r.status < 200 || r.status >= 300) throw new Error('HTTP ' + r.status);
+                    await this._downloadUrl(link, part, headers, c.source, onProgress);
                     const info = lossy ? verifyLossyFile(part, c.duration || cand.duration)
                                        : verifyFlacFile(part, c.duration || cand.duration);
                     if (!info) throw new Error(lossy ? '不是完整歌曲' : '不是真无损');
@@ -415,7 +508,6 @@ class Sources {
                         kind: lossy ? 'lossy' : 'flac' };
                 } catch (e) {
                     lastError = c.source + '：' + (e.message || e);
-                    if (ws) try { ws.destroy(); } catch (_) {}
                     try { fs.unlinkSync(part); } catch (_) {}
                 }
             }
