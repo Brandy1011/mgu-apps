@@ -508,6 +508,125 @@ class Migu {
     }
 }
 
+/* ---------------- Xinghai (LX aggregation backend) ---------------- */
+/*
+ * Fourth source, link resolution only: the LX "星海聚合" backend
+ * (yy.kxwa.top) hands out official-CDN FLAC links for VIP songs the
+ * anonymous three-source chain cannot reach (verified live 2026-12-23:
+ * 浅影阿《探故知》pay_type_sq=3 -> fsandroid.tx.kugou.com true FLAC).
+ * Protocol ported from the readable LX merged source (jiaru1/yinyueyuan
+ * v1.0.5, xinghai v3.2.23): GET /lx/api/token.php?device_id= -> data.token
+ * (5 min server TTL), then GET /lx/api/?source=kg|kw|migu&quality=flac&...
+ * with X-Token. Only kg/kw/mg are used (QQ/NetEase stay out). The bytes
+ * still go through verifyFlacFile/tail checks like every other source;
+ * a dead backend just falls back to domestic lossy.
+ */
+const XINGHAI_HOST = 'https://yy.kxwa.top';
+const XINGHAI_BUDGET_MS = 8000;
+class Xinghai {
+    constructor(uplink, log) {
+        this.up = uplink; this.log = log || console;
+        this.deviceId = 'lx-online-' + Math.random().toString(36).slice(2, 8) +
+            Date.now().toString(36).slice(-4);
+        this.token = ''; this.tokenAt = 0; this.tokenPromise = null;
+    }
+    params(cand) {
+        if (!cand) return null;
+        if (cand.source === '酷狗') {
+            const mainHash = cand.sqhash || cand.hash;
+            if (!mainHash) return null;
+            return { source: 'kg', quality: 'flac',
+                songmid: cand.albumAudioId || '', albumId: cand.albumId || '',
+                mainHash };
+        }
+        if (cand.source === '酷我') {
+            if (!cand.rid) return null;
+            return { source: 'kw', name: cand.title || '',
+                singer: cand.artist || '', songmid: cand.rid,
+                interval: cand.duration || '', albumName: cand.album || '',
+                quality: 'flac' };
+        }
+        if (cand.source === '咪咕') {
+            if (!cand.contentId) return null;
+            return { source: 'migu', name: cand.title || '',
+                singer: cand.artist || '', songmid: cand.contentId,
+                interval: cand.duration || '', albumName: cand.album || '',
+                quality: 'flac' };
+        }
+        return null;
+    }
+    async _json(url, headers, deadline, controller) {
+        const left = deadline - Date.now();
+        if (left <= 0) throw new Error('星海取链超时');
+        const r = await this.up.request(url, { headers, controller,
+            timeoutMs: left, maxBody: 1024 * 1024 });
+        let body = null;
+        try { body = JSON.parse(r.body.toString('utf8')); } catch (_) {}
+        return { status: r.status, body: obj(body) };
+    }
+    async _fetchToken(deadline, controller) {
+        const r = await this._json(XINGHAI_HOST + '/lx/api/token.php?device_id=' +
+            encodeURIComponent(this.deviceId),
+            { 'User-Agent': 'lx-music', 'X-Client': 'YYMusicSource/v1.0.0 (Android)' },
+            deadline, controller);
+        const tk = str(obj(r.body.data).token);
+        if (tk) { this.token = tk; this.tokenAt = Date.now(); }
+        return tk;
+    }
+    async _token(deadline, controller, force) {
+        if (!force && this.token && Date.now() - this.tokenAt < 4 * 60 * 1000)
+            return this.token;
+        if (!this.tokenPromise) {
+            this.tokenPromise = this._fetchToken(deadline, controller)
+                .catch(() => '');
+        }
+        let tk = '';
+        try { tk = await this.tokenPromise; } catch (_) { tk = ''; }
+        this.tokenPromise = null;
+        if (!tk && Date.now() < deadline) // one retry, per live flakiness
+            tk = await this._fetchToken(deadline, controller).catch(() => '');
+        return tk || this.token;
+    }
+    /** Resolve one candidate to a FLAC URL, or '' (never throws). */
+    async link(cand, deadline, controller) {
+        const params = this.params(cand);
+        if (!params) return '';
+        try {
+            let token = await this._token(deadline, controller, false);
+            if (!token) return '';
+            const url = XINGHAI_HOST + '/lx/api/?' + qs(params);
+            const headers = tk => ({ 'User-Agent': 'Mozilla/5.0', 'X-Token': tk,
+                'X-Client': 'YYMusicSource/v1.0.0 (Android)' });
+            let r = await this._json(url, headers(token), deadline, controller);
+            const auth = obj(r.body.auth);
+            if (auth.tk_mismatch === true || auth.device_id === 'untrusted-token' ||
+                    auth.tk_error) {
+                this.token = ''; this.tokenAt = 0;
+                token = await this._token(deadline, controller, true);
+                if (!token) return '';
+                r = await this._json(url, headers(token), deadline, controller);
+            }
+            if (r.status !== 200 || num(r.body.code) !== 200) return '';
+            const direct = str(r.body.url);
+            if (/^https?:\/\//.test(direct)) return direct;
+            const data = obj(r.body.data);
+            let dataUrl = str(data.url);
+            if (/^https?:\/\//.test(dataUrl)) {
+                if (data.key && !/[?&]key=/.test(dataUrl))
+                    dataUrl += (dataUrl.indexOf('?') >= 0 ? '&' : '?') +
+                        'key=' + encodeURIComponent(data.key);
+                return dataUrl;
+            }
+            const sourceUrl = str(data.source_url);
+            return /^https?:\/\//.test(sourceUrl) ? sourceUrl : '';
+        } catch (e) {
+            if (controller && controller.cancelled) throw e;
+            this.log.warn('[lossless] 星海取链: ' + (e.message || e));
+            return '';
+        }
+    }
+}
+
 /* ---------------- chain ---------------- */
 class Sources {
     constructor(uplink, dataDir, log) {
@@ -515,6 +634,7 @@ class Sources {
         this.kugou = new Kugou(uplink, dataDir, log);
         this.kuwo = new Kuwo(uplink);
         this.migu = new Migu(uplink);
+        this.xinghai = new Xinghai(uplink, log);
         this.byName = { '酷狗': this.kugou, '酷我': this.kuwo, '咪咕': this.migu };
         this.inflight = {}; // destFile -> promise: prefetch vs tap-to-play
     }
@@ -831,11 +951,42 @@ class Sources {
             }
         }
         }
+        // Fourth source: Xinghai link resolution, only when the anonymous
+        // three-source chain produced no playable FLAC (VIP songs) and no
+        // prefix is sounding. Link fetching is budget-capped; any failure
+        // falls through to the lossy fallback in main.js, never blocks it.
+        if (!lossy && !readyFired && !(controller && controller.cancelled)) {
+            if (opts.onXinghai) { try { opts.onXinghai(); } catch (_) {} }
+            const deadline = Date.now() + XINGHAI_BUDGET_MS;
+            for (const c of tries) {
+                if (controller && controller.cancelled) break;
+                if (Date.now() >= deadline) break;
+                const link = await this.xinghai.link(c, deadline, controller);
+                if (!link) continue;
+                const part = destFile + '.part';
+                try {
+                    const dur = c.duration || (cand && cand.duration) || 0;
+                    await this._downloadUrl(link, part, {}, '星海',
+                        onProgress, innerOpts, controller, dur, false);
+                    const info = verifyFlacFile(part, dur);
+                    if (!info) throw new Error('不是真无损');
+                    fs.renameSync(part, destFile);
+                    return { source: '星海·' + c.source, bits: info.bits,
+                        rate: info.rate, seconds: info.seconds,
+                        bytes: fs.statSync(destFile).size, kind: 'flac' };
+                } catch (e) {
+                    lastError = '星海：' + (e.message || e);
+                    try { fs.unlinkSync(part); } catch (_) {}
+                    if (controller && controller.cancelled) throw e;
+                }
+            }
+        }
         throw new Error(lastError);
     }
 }
 
-module.exports = { Sources, verifyFlacHead, verifyFlacFile, verifyFlacTail,
+module.exports = { Sources, Xinghai, XINGHAI_BUDGET_MS,
+    verifyFlacHead, verifyFlacFile, verifyFlacTail,
     verifyLossyHead, verifyLossyFile, verifyMp3Tail,
     parseContentRange, rangeMatches, crc8, crc16, flacFrameHeaderLen,
     fits, matchKey, MIGU_HEADERS, createController };

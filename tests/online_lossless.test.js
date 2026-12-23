@@ -583,6 +583,93 @@ function req(method, p, body) {
     assert.strictEqual(staleEnded, 0, 'stale watch does not advance the queue');
     clearInterval(pStale.watchTimer);
 
+    // Xinghai fourth source: only when the three sources yield no FLAC.
+    // Mock token + /lx/api/ + CDN range download of the same song bytes.
+    const xhCand = { source: '酷狗', title: '探故知', artist: '浅影阿',
+        duration: 268, hash: 'h128', sqhash: 'sqhash1', albumId: '79427976',
+        albumAudioId: '562721154' };
+    function xinghaiUp(opts) {
+        opts = opts || {};
+        const calls = { token: 0, api: 0 };
+        return { calls, request: async (url, o) => {
+            if (url.indexOf('yy.kxwa.top/lx/api/token.php') >= 0) {
+                calls.token++;
+                if (opts.tokenFails && calls.token <= opts.tokenFails)
+                    return { status: 200, headers: {},
+                        body: Buffer.from('{"code":1,"data":{}}') };
+                return { status: 200, headers: {}, body: Buffer.from(
+                    '{"code":0,"data":{"token":"tk-test"}}') };
+            }
+            if (url.indexOf('yy.kxwa.top/lx/api/?') >= 0) {
+                calls.api++;
+                assert.ok(url.indexOf('source=kg') >= 0, 'kg platform');
+                assert.ok(url.indexOf('mainHash=sqhash1') >= 0, 'sq hash sent');
+                assert.strictEqual(o.headers['X-Token'], 'tk-test');
+                if (opts.apiFails) throw new Error('星海宕机');
+                if (opts.staleOnce && calls.api === 1)
+                    return { status: 200, headers: {}, body: Buffer.from(
+                        '{"code":403,"auth":{"tk_mismatch":true}}') };
+                return { status: 200, headers: {}, body: Buffer.from(
+                    '{"code":200,"url":"https://cdn.example/xh.flac"}') };
+            }
+            const m = /bytes=(\d+)-(\d+)/.exec((o.headers || {}).Range || '');
+            if (!o.streamTo)
+                return { status: 206, body: song.slice(0, 1),
+                    headers: { 'content-range': 'bytes 0-0/' + song.length } };
+            const slice = song.slice(Number(m[1]), Number(m[2]) + 1);
+            o.streamTo.write(slice);
+            return { status: 206, body: null, bytes: slice.length,
+                headers: { 'content-range':
+                    'bytes ' + m[1] + '-' + m[2] + '/' + song.length } };
+        } };
+    }
+    // success: three sources empty -> Xinghai resolves + downloads FLAC
+    const xhUp = xinghaiUp();
+    const xhSources = new Sources(xhUp, dlDir, console);
+    xhSources.byName['酷狗'] = { links: async () => [] };
+    let xhNotified = 0;
+    const xhInfo = await xhSources.download(xhCand,
+        path.join(dlDir, 'xh.flac'), null, false,
+        { onXinghai: () => { xhNotified++; } });
+    assert.strictEqual(xhInfo.source, '星海·酷狗', 'xinghai source labelled');
+    assert.strictEqual(xhInfo.kind, 'flac');
+    assert.strictEqual(xhNotified, 1, 'status notified once');
+    assert.ok(fs.readFileSync(path.join(dlDir, 'xh.flac')).equals(song));
+    // token failure retries once, stale token refreshes once
+    const xhUp2 = xinghaiUp({ tokenFails: 1, staleOnce: true });
+    const xhSources2 = new Sources(xhUp2, dlDir, console);
+    xhSources2.byName['酷狗'] = { links: async () => [] };
+    await xhSources2.download(xhCand, path.join(dlDir, 'xh2.flac'), null);
+    assert.strictEqual(xhUp2.calls.token, 3,
+        'token retry + stale refresh'); // fail, ok, refresh after stale
+    assert.strictEqual(xhUp2.calls.api, 2, 'api retried with fresh token');
+    // backend down: download fails (main falls back to lossy), no hang
+    const xhUp3 = xinghaiUp({ apiFails: true });
+    const xhSources3 = new Sources(xhUp3, dlDir, console);
+    xhSources3.byName['酷狗'] = { links: async () => [] };
+    let xhFailed = false;
+    try {
+        await xhSources3.download(xhCand, path.join(dlDir, 'xh3.flac'), null);
+    } catch (_) { xhFailed = true; }
+    assert.ok(xhFailed, 'xinghai failure falls through');
+    assert.ok(!fs.existsSync(path.join(dlDir, 'xh3.flac')));
+    // three sources have FLAC: Xinghai never called
+    const xhUp4 = xinghaiUp();
+    const xhSources4 = new Sources(xhUp4, dlDir, console);
+    xhSources4.byName['酷狗'] = { links: async () => ['https://cdn.example/xh.flac'] };
+    await xhSources4.download(xhCand, path.join(dlDir, 'xh4.flac'), null);
+    assert.strictEqual(xhUp4.calls.token + xhUp4.calls.api, 0,
+        'xinghai untouched when three sources work');
+    // lossy path never touches Xinghai either
+    const xhUp5 = xinghaiUp();
+    const xhSources5 = new Sources(xhUp5, dlDir, console);
+    xhSources5.byName['酷狗'] = { linksLossy: async () => [] };
+    let lossyFailed = false;
+    try {
+        await xhSources5.download(xhCand, path.join(dlDir, 'xh5.mp3'), null, true);
+    } catch (_) { lossyFailed = true; }
+    assert.ok(lossyFailed && xhUp5.calls.token === 0, 'lossy skips xinghai');
+
     fs.readdirSync(dlDir).forEach(f => fs.unlinkSync(path.join(dlDir, f)));
     fs.rmdirSync(dlDir);
     await new Promise(r => setTimeout(r, 200));

@@ -494,6 +494,16 @@ mgu.run({
                                     stream.ready = true;
                                     stream.prefixPromise = startPrefix(stream, ready);
                                 },
+                                onXinghai: () => {
+                                    // Three sources had no FLAC; Xinghai
+                                    // link resolution (<=8s) before the
+                                    // lossy fallback. Clear stale buffer
+                                    // numbers so the status line shows it.
+                                    stream.bufferedBytes = 0;
+                                    stream.contiguousBytes = 0;
+                                    download = null;
+                                    busy = '星海取链中：' + cand.title;
+                                },
                                 onDownloadRetry: () => {
                                     // Remainder failed behind a sounding
                                     // prefix: retrying, not stopping it.
