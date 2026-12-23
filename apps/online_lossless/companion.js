@@ -52,20 +52,26 @@ const PAGE = '<!doctype html><html lang="zh"><head><meta charset="utf-8">' +
 '<button data-c="next">下一曲</button></div><div id="now" class="sub"></div><div id="list"></div>' +
 '<script>var t=new URLSearchParams(location.search).get("t");' +
 'function api(p,b){return fetch(p+"?t="+t,{method:b?"POST":"GET",headers:{"Content-Type":"application/json"},' +
-'body:b?JSON.stringify(b):undefined}).then(function(r){return r.json()})}' +
+'body:b?JSON.stringify(b):undefined}).then(function(r){return r.json().then(function(d){' +
+'if(!r.ok||d.error)throw new Error(d.error||("HTTP "+r.status));return d})})}' +
 'function esc(s){return String(s||"").replace(/[&<>"]/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",\'"\':"&quot;"}[c]})}' +
 'function clock(s){s=Math.max(0,Math.round(s||0));return Math.floor(s/60)+":"+String(s%60).padStart(2,"0")}' +
 'document.getElementById("go").onclick=search;' +
 'document.getElementById("q").onkeydown=function(e){if(e.key==="Enter")search()};' +
+'var searchSeq=0;' +
 'function search(){var q=document.getElementById("q").value.trim();if(!q)return;' +
+'var seq=++searchSeq;' +
 'document.getElementById("list").innerHTML="<p class=sub>搜索中…</p>";' +
-'api("/search",{q:q}).then(function(d){var h="";(d.results||[]).forEach(function(r,i){' +
+'api("/search",{q:q}).then(function(d){if(seq!==searchSeq)return;var h="";(d.results||[]).forEach(function(r,i){' +
 'h+="<div class=row data-i="+i+"><div>"+esc(r.title)+"</div><div class=sub>"+esc(r.artist)+" · "+' +
 'clock(r.duration)+" · "+esc(r.source)+"</div></div>"});' +
 'document.getElementById("list").innerHTML=h||"<p class=sub>没有结果</p>";' +
-'document.querySelectorAll(".row").forEach(function(el){el.onclick=function(){' +
-'api("/play",{index:Number(el.dataset.i)}).then(now)}})}).catch(function(){' +
-'document.getElementById("list").innerHTML="<p class=sub>搜索失败</p>"})}' +
+'document.querySelectorAll("[data-i]").forEach(function(el){el.onclick=function(){' +
+'document.getElementById("now").textContent="正在点歌…";' +
+'api("/play",{index:Number(el.dataset.i)}).then(now).catch(function(e){' +
+'document.getElementById("now").textContent="点歌失败："+e.message})}})}).catch(function(e){' +
+'if(seq!==searchSeq)return;' +
+'document.getElementById("list").innerHTML="<p class=sub>搜索失败："+esc(e.message)+"</p>"})}' +
 'document.querySelectorAll("[data-c]").forEach(function(b){b.onclick=function(){api("/control",{cmd:b.dataset.c}).then(now)}});' +
 'function now(){api("/now").then(function(d){document.getElementById("now").textContent=' +
 'd.now?("正在播放："+d.now.title+" · "+d.now.artist):""}).catch(function(){})}' +

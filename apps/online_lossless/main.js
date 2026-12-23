@@ -47,6 +47,11 @@ const CACHE_CAP = 768 * 1024 * 1024;
 // (parallel Range chunks), verify, cache, then play. The prefix /
 // snapshot / reopen code stays behind this switch for a later retry.
 const PROGRESSIVE_PLAYBACK = false;
+// Prefetch is OFF by user decision 2026-12-24 (播到哪下到哪): no
+// background download of the next queue track. It competed for the
+// hotspot/disk/CPU while the current song played (stutter) and spent
+// ~30MB on songs a skip then wasted. Code stays behind this switch.
+const PREFETCH_NEXT = false;
 const PRESETS = ['浅影阿', '古风', '红昭愿', '牵丝戏', '赤伶', '周杰伦', '林俊杰', '邓紫棋'];
 
 const clock = s => { s = Math.max(0, Math.round(s || 0)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
@@ -98,6 +103,7 @@ mgu.run({
         };
         const cacheKey = item => matchKey(item.title) + '|' + matchKey(item.artist);
         const validatedCache = {}; // file|size|mtime -> true
+        const cachedBadge = {}; // list badge memo, see cachedBadgeFor
         function cacheFind(item, kind) {
             const hit = cacheIndex.find(e => e.key === cacheKey(item) &&
                 (e.kind || 'flac') === (kind || 'flac'));
@@ -137,6 +143,7 @@ mgu.run({
             return cacheFind(item, 'flac') || cacheFind(item, 'lossy');
         }
         function cacheAdd(item, file, info) {
+            delete cachedBadge[cacheKey(item)];
             const kind = info.kind || 'flac';
             // One entry per song: a FLAC supersedes the lossy copy (the
             // cache list showed the same song twice), and a lossy copy is
@@ -186,17 +193,24 @@ mgu.run({
         }
 
         /* ---------- search / queue / play ---------- */
+        let searchToken = 0;
         async function search(keyword) {
+            const token = ++searchToken;
             busy = '正在搜索「' + keyword + '」…';
             try {
-                results = await sources.search(keyword);
+                const found = await sources.search(keyword);
+                // A slower earlier search must not overwrite a newer
+                // one's results: the phone list indexes into `results`,
+                // so a stale overwrite makes taps play the wrong song.
+                if (token !== searchToken) throw new Error('已被新搜索取代');
+                results = found;
                 mode = 'RESULTS'; listPage = 0; page = 'LIST';
                 say(results.length ? '找到 ' + results.length + ' 首，点一首播放' : '没有找到无损');
                 return results;
             } catch (e) {
-                say('搜索失败：' + (e.message || e));
+                if (token === searchToken) say('搜索失败：' + (e.message || e));
                 throw e;
-            } finally { busy = ''; }
+            } finally { if (token === searchToken) busy = ''; }
         }
         function enqueue(item, playNow) {
             const existing = queue.findIndex(q => cacheKey(q) === cacheKey(item));
@@ -558,7 +572,7 @@ mgu.run({
                     // reopened complete file carries cover/tags; never let
                     // a slow cover hold the reopen hostage.
                     const cover = await Promise.race([coverPromise,
-                        new Promise(r => setTimeout(() => r(null), 2500))]);
+                        new Promise(r => setTimeout(() => r(null), 1000))]);
                     try { await ensureTagged(cand, hit, cover); }
                     catch (e) { log.warn('[lossless] tag: ' + (e.message || e)); }
                     if (token !== playToken) throw new Error('已切歌');
@@ -750,7 +764,12 @@ mgu.run({
             }
         }
         const SHARED = '/tmp/mgu-nowplaying.json';
+        let sharedWritten = true, sharedKey = ''; // true: clear a stale file once at startup
         function clearShared() {
+            // Once per stop, not every second forever: the 1 s tick used
+            // to read+parse the file on every idle/download second.
+            if (!sharedWritten) return;
+            sharedWritten = false; sharedKey = '';
             try {
                 const sh = JSON.parse(fs.readFileSync(SHARED, 'utf8'));
                 if (sh && sh.source === 'online-lossless') fs.unlinkSync(SHARED);
@@ -774,6 +793,10 @@ mgu.run({
                 // Segment reopen/seek must not make lyrics jump backwards.
                 progressMs = Math.max(progressMs, sharedFloorMs);
                 sharedFloorMs = progressMs;
+                const key = cacheKey(now) + '|' + Math.floor(progressMs / 1000) +
+                    '|' + (player.playing ? 1 : 0);
+                if (key === sharedKey) return;
+                sharedKey = key;
                 fs.writeFileSync(SHARED + '.tmp', JSON.stringify({
                     source: 'online-lossless', id: cacheKey(now),
                     title: now.title || '', artist: now.artist || '',
@@ -782,6 +805,7 @@ mgu.run({
                     progressMs, playing: !!player.playing, at: Date.now(),
                 }));
                 fs.renameSync(SHARED + '.tmp', SHARED);
+                sharedWritten = true;
             } catch (_) {} finally { sharing = false; }
         }, 1000);
         let pendingTag = null; // cached song to retag once idle, not at start
@@ -792,6 +816,7 @@ mgu.run({
         // only (user choice 2026-12-23): prefetching two cost ~60MB of
         // hotspot data and was wasted on a skip.
         async function prefetchNext() {
+            if (!PREFETCH_NEXT) return; // off: 播到哪下到哪, no background fetch
             if (prefetching) { prefetchWanted = true; return; }
             prefetching = true;
             try {
@@ -1091,9 +1116,20 @@ mgu.run({
             }
             return true;
         }
+        // listItems runs on every 4 fps frame tick (key + paint +
+        // targets); cacheFindAny per row was a statSync storm, worst
+        // with a long Spotify playlist. Memoise the badge lookup for a
+        // few seconds; cacheAdd invalidates it.
+        function cachedBadgeFor(item) {
+            const k = cacheKey(item), hit = cachedBadge[k];
+            if (hit && Date.now() - hit.at < 4000) return hit.v;
+            const v = !!cacheFindAny(item);
+            cachedBadge[k] = { at: Date.now(), v };
+            return v;
+        }
         function listItems() {
             if (mode === 'QUEUE') return queue.map((q, i) => ({ item: q, queueIdx: i,
-                right: i === currentIdx ? (player.playing ? '播放中' : player.paused ? '已暂停' : lastError || '') : (cacheFindAny(q) ? '已缓存' : '') }));
+                right: i === currentIdx ? (player.playing ? '播放中' : player.paused ? '已暂停' : lastError || '') : (cachedBadgeFor(q) ? '已缓存' : '') }));
             if (mode === 'CACHE') return cacheIndex.slice()
                 .sort((a, b) => (b.at || 0) - (a.at || 0))
                 .filter((e, i, all) => all.findIndex(x => x.key === e.key) === i)
@@ -1101,11 +1137,11 @@ mgu.run({
                 item: { title: e.title, artist: e.artist, album: e.album || '', cover: e.cover || '', duration: e.duration, source: e.source },
                 right: ((e.kind || 'flac') === 'lossy' ? '有损 ' : e.bits + 'bit ') + mb(e.bytes || 0) }));
             if (mode === 'SPOTIFY') return spotify.tracks.map(t => ({ item: t,
-                right: cacheFindAny(t) ? '已缓存' : 'Spotify' }));
-            return results.map(r => ({ item: r, right: cacheFindAny(r) ? '已缓存' : r.source }));
+                right: cachedBadgeFor(t) ? '已缓存' : 'Spotify' }));
+            return results.map(r => ({ item: r, right: cachedBadgeFor(r) ? '已缓存' : r.source }));
         }
         const MODES = [['RESULTS', '搜索结果'], ['QUEUE', '播放队列'], ['CACHE', '已缓存'], ['SPOTIFY', 'Spotify 歌单']];
-        function paintFrame(s, now, badge, status) {
+        function paintFrame(s, now, badge, status, items) {
             px(s, 0, 0, W, H, BG);
             /* sidebar */
             px(s, 0, 0, SIDE_W, BAR_Y, '#000000');
@@ -1145,7 +1181,7 @@ mgu.run({
                 }
             } else {
                 /* playlist header + rows */
-                const items = listItems();
+                items = items || listItems();
                 const pages = Math.max(1, Math.ceil(items.length / ROWS));
                 if (listPage >= pages) listPage = pages - 1;
                 const shown = items.slice(listPage * ROWS, listPage * ROWS + ROWS);
@@ -1234,7 +1270,7 @@ mgu.run({
                 font.draw(s, 'regular', fitText(status, 18, 360), W - 20, BAR_Y + 42, 18,
                     download || busy ? GREEN : DIM, { align: 'right' });
         }
-        function addTargets(cv) {
+        function addTargets(cv, items) {
             MODES.forEach(([m], i) => {
                 cv.target(12, 96 + i * 52, SIDE_W - 24, 44, () => {
                     mode = m; listPage = 0; page = 'LIST'; updateButtons();
@@ -1244,7 +1280,7 @@ mgu.run({
                 page = page === 'PHONE' ? 'LIST' : 'PHONE'; updateButtons();
             }, 'NAV_SCAN', 23);
             if (page === 'LIST') {
-                const items = listItems();
+                items = items || listItems();
                 const pages = Math.max(1, Math.ceil(items.length / ROWS));
                 const shown = items.slice(listPage * ROWS, listPage * ROWS + ROWS);
                 if (pages > 1) {
@@ -1285,13 +1321,19 @@ mgu.run({
                 const key = [page, mode, listPage, items.length, currentIdx, player.playing,
                     now ? now.title + now.artist : '', fallback ? 'fb' : '', nowKind, lastError,
                     currentCover ? currentCover.key : '',
-                    Math.floor(player.positionSec()), badge, status, uplink.status(),
+                    Math.floor(player.positionSec()),
+                    // Download % in the key repainted the full 1600x520
+                    // frame at every percent; 2% steps halve that while
+                    // the status text itself stays exact on repaint.
+                    badge.replace(/(\d+)%/, (m, n) => (Math.floor(n / 2) * 2) + '%'),
+                    status.replace(/(\d+)%/, (m, n) => (Math.floor(n / 2) * 2) + '%'),
+                    uplink.status(),
                     companion.link() || '', companion.error || '',
                     items.slice(listPage * ROWS, listPage * ROWS + ROWS)
                         .map(r => r.item.title + r.right).join('|')].join('#');
                 if (key !== frameKey) {
                     if (!frameSurface) frameSurface = font.surface(W, H, BG);
-                    paintFrame(frameSurface, now, badge, status);
+                    paintFrame(frameSurface, now, badge, status, items);
                     const half = W / 2;
                     [IMG_LEFT, IMG_RIGHT].forEach((id, part) => {
                         const tile = Buffer.alloc(half * H * 4);
@@ -1304,7 +1346,7 @@ mgu.run({
                 }
                 cv.image(IMG_LEFT, 0, 0, W / 2, H);
                 cv.image(IMG_RIGHT, W / 2, 0, W / 2, H);
-                addTargets(cv);
+                addTargets(cv, items);
             } catch (e) {
                 cv.clear(BG);
                 cv.text('无损音乐 / 显示错误', 48, 100, 30, '#e8b93e', { literal: true });

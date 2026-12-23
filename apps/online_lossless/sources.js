@@ -638,13 +638,30 @@ class Sources {
         this.byName = { '酷狗': this.kugou, '酷我': this.kuwo, '咪咕': this.migu };
         this.inflight = {}; // destFile -> promise: prefetch vs tap-to-play
     }
-    /** Search all three; merged, de-duplicated by title+artist+duration. */
-    async search(keyword, lossy) {
+    /** Search all three; merged, de-duplicated by title+artist+duration.
+     * Each source gets its own deadline: one hanging source (uplink
+     * socket timeout is 25 s + 9 s DNS) used to block results the other
+     * two already returned. Partial results beat a long blank wait.
+     * All three failing is an error, not "没有找到无损". */
+    async search(keyword, lossy, timeoutMs) {
         const names = ['酷狗', '酷我', '咪咕'];
+        const budget = timeoutMs || 8000;
+        let failures = 0, firstError = null;
         const settled = await Promise.all(names.map(async name => {
-            try { return await this.byName[name].search(keyword, lossy); }
-            catch (e) { this.log.warn('[lossless] ' + name + ' search: ' + (e.message || e)); return []; }
+            try {
+                return await Promise.race([
+                    this.byName[name].search(keyword, lossy),
+                    new Promise((_, reject) => setTimeout(
+                        () => reject(new Error(name + '搜索超时')), budget)),
+                ]);
+            } catch (e) {
+                failures++;
+                if (!firstError) firstError = e;
+                this.log.warn('[lossless] ' + name + ' search: ' + (e.message || e));
+                return [];
+            }
         }));
+        if (failures === names.length) throw firstError || new Error('搜索失败');
         const seen = new Map(), out = [];
         settled.forEach(list => (list || []).forEach(c => {
             if (!c || !c.title) return;

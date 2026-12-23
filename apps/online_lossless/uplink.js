@@ -75,9 +75,16 @@ class Uplink {
         return lease && typeof lease.ip === 'string' && net.isIP(lease.ip) && validDns(lease).length ? lease : null;
     }
     status() {
-        if (this.ownLease()) return '已联网';
+        // Called on every 4 fps frame tick; lease files are sync-read +
+        // parsed, so cache the answer briefly instead of doing disk IO
+        // 8x a second while music plays.
+        if (this._statusAt && Date.now() - this._statusAt < 2000)
+            return this._statusText;
+        this._statusAt = Date.now();
+        if (this.ownLease()) return this._statusText = '已联网';
         const system = this.readLease(this.systemLeasePath);
-        return system && system.ip ? '商店已联网，本应用未路由' : '未联网（连手机热点）';
+        return this._statusText = system && system.ip ?
+            '商店已联网，本应用未路由' : '未联网（连手机热点）';
     }
     _resolve(host, servers, done) {
         if (this.resolve4) return this.resolve4(host, servers, done);

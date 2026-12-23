@@ -720,6 +720,32 @@ function req(method, p, body) {
     } catch (_) { lossyFailed = true; }
     assert.ok(lossyFailed && xhUp5.calls.token === 0, 'lossy skips xinghai');
 
+    // search: one hanging source must not block the others (8s budget,
+    // injected short here), and all three failing is an error, not
+    // an empty "没有找到无损"
+    const searchSources = new Sources({ request: async () => { throw new Error('x'); } }, dlDir, console);
+    searchSources.byName['酷狗'] = { search: async () => [{ title: '赤伶', artist: 'HITA', duration: 266, source: '酷狗' }] };
+    searchSources.byName['酷我'] = { search: () => new Promise(r => setTimeout(() => r([{ title: '慢', artist: 'x', duration: 1, source: '酷我' }]), 500)) };
+    searchSources.byName['咪咕'] = { search: async () => { throw new Error('咪咕挂了'); } };
+    const partial = await searchSources.search('赤伶', false, 60);
+    assert.strictEqual(partial.length, 1, 'partial search results survive a hanging source');
+    assert.strictEqual(partial[0].title, '赤伶');
+    searchSources.byName['酷狗'] = { search: async () => { throw new Error('酷狗挂了'); } };
+    let searchThrew = '';
+    try { await searchSources.search('赤伶', false, 60); } catch (e) { searchThrew = e.message; }
+    assert.ok(searchThrew, 'all sources failing throws instead of empty results');
+    // prefetch off by user decision 2026-12-24 (main.js cannot be
+    // required here - it boots the app - so pin the switch statically)
+    const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'apps', 'online_lossless', 'main.js'), 'utf8');
+    assert.ok(/const PREFETCH_NEXT = false;/.test(mainSrc), 'prefetch switch off');
+    assert.ok(/if \(!PREFETCH_NEXT\) return;/.test(mainSrc), 'prefetchNext early-returns');
+    assert.ok(/const PROGRESSIVE_PLAYBACK = false;/.test(mainSrc), 'progressive stays off');
+    // companion page: server error text + stale-search guard + play feedback
+    const compSrc = fs.readFileSync(path.join(__dirname, '..', 'apps', 'online_lossless', 'companion.js'), 'utf8');
+    assert.ok(compSrc.indexOf('searchSeq') >= 0, 'companion stale-search guard');
+    assert.ok(compSrc.indexOf('点歌失败') >= 0, 'companion play error feedback');
+    assert.ok(compSrc.indexOf('[data-i]') >= 0, 'search rows bind by data-i, not every .row');
+
     fs.readdirSync(dlDir).forEach(f => fs.unlinkSync(path.join(dlDir, f)));
     fs.rmdirSync(dlDir);
     await new Promise(r => setTimeout(r, 200));
