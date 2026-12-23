@@ -19,7 +19,8 @@ const { Sources, matchKey, fits, createController,
     verifyFlacFile, verifyLossyFile } = require('./sources');
 const { saveIndexAtomic, evictToCap, loadCacheIndex } = require('./cache');
 const { bufferedSeconds, makeSnapshot, fallbackNeeded, MAX_REOPEN_FAILS,
-    reopenBackoffMs, reopenSeekPos, streamStatusText } = require('./progressive');
+    reopenBackoffMs, reopenSeekPos, streamStatusText,
+    downloadStatusText } = require('./progressive');
 const { fetchPlaylist } = require('./spotify');
 const { Player } = require('./player');
 const { Companion } = require('./companion');
@@ -40,6 +41,12 @@ const COVER_PALETTES = [['#1db954', '#0d5c2e'], ['#7358ff', '#2d1b69'], ['#e8115
     ['#148a08', '#0a3d04'], ['#ba5d07', '#4d2603'], ['#0d73ec', '#062f63'],
     ['#e61e32', '#5c0a12'], ['#27856a', '#0f3d30']];
 const CACHE_CAP = 768 * 1024 * 1024;
+// Progressive (buffer-then-play) playback is OFF by user decision
+// 2026-12-23: on the car the ~6 s prefix segment ended in a buffering
+// gap before the reopen caught up, so uncached songs download whole
+// (parallel Range chunks), verify, cache, then play. The prefix /
+// snapshot / reopen code stays behind this switch for a later retry.
+const PROGRESSIVE_PLAYBACK = false;
 const PRESETS = ['浅影阿', '古风', '红昭愿', '牵丝戏', '赤伶', '周杰伦', '林俊杰', '邓紫棋'];
 
 const clock = s => { s = Math.max(0, Math.round(s || 0)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
@@ -439,6 +446,16 @@ mgu.run({
             sharedFloorMs = 0;
             currentIdx = idx;
             let item = queue[idx];
+            // Skip cancels a background prefetch of some other song
+            // (hotspot data); tapping the prefetched song itself keeps
+            // its download and joins it in sources.download.
+            if (prefetchController && prefetchController.dest) {
+                const tappedBase = path.join(cacheDir,
+                    crypto.createHash('md5').update(cacheKey(item)).digest('hex'));
+                if (prefetchController.dest !== tappedBase + '.flac' &&
+                    prefetchController.dest !== tappedBase + '.mp3')
+                    prefetchController.cancel();
+            }
             lastError = '';
             // Download (or reuse cache) and play one kind; throws on failure.
             // cachedOnly: the song is already on disk - playing it must not
@@ -488,12 +505,19 @@ mgu.run({
                                 if (total) stream.total = total;
                                 download = { title: cand.title, source,
                                     got: stream.bufferedBytes, total: stream.total };
+                                // Link fetch done, bytes moving: let the
+                                // download percentage take the status line
+                                // (never over a user pause).
+                                if (!stream.userPaused &&
+                                    (busy.indexOf('星海取链中') === 0 ||
+                                     busy.indexOf('正在下载') === 0))
+                                    busy = '正在下载：' + cand.title;
                             }, kind === 'lossy', {
-                                streaming: true, controller,
-                                onReady: ready => {
+                                streaming: PROGRESSIVE_PLAYBACK, controller,
+                                onReady: PROGRESSIVE_PLAYBACK ? ready => {
                                     stream.ready = true;
                                     stream.prefixPromise = startPrefix(stream, ready);
-                                },
+                                } : null,
                                 onXinghai: () => {
                                     // Three sources had no FLAC; Xinghai
                                     // link resolution (<=8s) before the
@@ -1247,7 +1271,12 @@ mgu.run({
             const cv = ctx.canvas(W, H).clear(BG);
             try {
                 const now = currentIdx >= 0 ? queue[currentIdx] : null;
-                const badge = streamStatusText(activeStream, download) ||
+                const badge = (PROGRESSIVE_PLAYBACK ?
+                    streamStatusText(activeStream, download) :
+                    // Whole-file mode: percentage first, but a pause or
+                    // Xinghai link fetch (busy) must not be covered.
+                    (busy && busy.indexOf('正在下载') !== 0 ? '' :
+                        downloadStatusText(download))) ||
                     busy || (download ? '下载 ' + download.source + ' ' +
                     (download.total ? Math.floor(download.got * 100 / download.total) + '%' : mb(download.got)) : '');
                 const status = badge || (notice && Date.now() < noticeUntil ? notice :

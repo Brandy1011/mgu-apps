@@ -160,6 +160,20 @@ function reopenSeekPos(clockSec, wallSec, segmentEndSec, durationSec) {
     return pos;
 }
 
+/**
+ * Status-line text while a whole song downloads before playback
+ * (progressive playback off, user decision 2026-12-23: the ~6 s
+ * prefix segment ended in a buffering gap on the car). Percentage
+ * only once the total is known; '' lets busy carry the text.
+ */
+function downloadStatusText(download) {
+    if (!download || !download.title) return '';
+    if (!download.total) return '下载中：' + download.title;
+    const pct = Math.min(100, Math.floor((download.got || 0) * 100 / download.total));
+    return '下载中 ' + pct + '%：' + download.title;
+}
+
 module.exports = { thresholdBytes, bufferedSeconds, makeSnapshot,
     fallbackNeeded, MAX_REOPEN_FAILS, reopenBackoffMs,
-    segmentErrorAction, reopenSeekPos, streamStatusText };
+    segmentErrorAction, reopenSeekPos, streamStatusText,
+    downloadStatusText };

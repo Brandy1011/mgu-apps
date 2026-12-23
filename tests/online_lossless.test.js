@@ -5,7 +5,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { verifyFlacHead, verifyFlacFile, verifyLossyFile, fits, matchKey, Sources,
-    parseContentRange, rangeMatches, crc8, crc16 } =
+    parseContentRange, rangeMatches, crc8, crc16, createController } =
     require('../apps/online_lossless/sources');
 const { saveIndexAtomic, evictToCap, loadCacheIndex } =
     require('../apps/online_lossless/cache');
@@ -16,7 +16,8 @@ const coverLib = require('../apps/online_lossless/cover');
 const { Player, stripCopy } = require('../apps/online_lossless/player');
 const { thresholdBytes, bufferedSeconds, makeSnapshot, fallbackNeeded,
     MAX_REOPEN_FAILS, reopenBackoffMs, segmentErrorAction,
-    reopenSeekPos, streamStatusText } = require('../apps/online_lossless/progressive');
+    reopenSeekPos, streamStatusText, downloadStatusText } =
+    require('../apps/online_lossless/progressive');
 
 // FLAC head: 16bit/44.1kHz, 173 s
 function flacHead(bits, rate, seconds) {
@@ -419,6 +420,55 @@ function req(method, p, body) {
     assert.ok(readyAtCalls < streamCalls, 'ready before remainder finished');
     assert.ok(streamMax > 1, 'prefix chunks in parallel');
     assert.ok(fs.readFileSync(streamFile).equals(song), 'streamed file byte-identical');
+    // whole-file mode (progressive off, 0.1.119): no onReady/prefix,
+    // parallel ranges still fetch the complete verified file, and the
+    // status line is a download percentage
+    assert.strictEqual(downloadStatusText(
+        { title: '赤伶', got: 15 * 1024 * 1024, total: 30 * 1024 * 1024 }),
+        '下载中 50%：赤伶');
+    assert.strictEqual(downloadStatusText({ title: '赤伶', got: 5, total: 0 }),
+        '下载中：赤伶');
+    assert.strictEqual(downloadStatusText(null), '');
+    let wholeReady = 0, wholeProgress = [];
+    const wholeFile = path.join(dlDir, 'whole.flac');
+    const wholeInfo = await streamSources.download(cand, wholeFile,
+        (source, got, total) => wholeProgress.push([got, total]), false, {
+            streaming: false,
+            onReady: () => { wholeReady++; },
+        });
+    assert.strictEqual(wholeReady, 0, 'whole-file mode never fires prefix onReady');
+    assert.ok(wholeInfo && wholeInfo.bytes === song.length, 'whole file verified');
+    assert.ok(fs.readFileSync(wholeFile).equals(song), 'whole-file download byte-identical');
+    assert.ok(wholeProgress.length > 1 &&
+        wholeProgress[wholeProgress.length - 1][0] === song.length,
+        'progress reaches 100% for the status line');
+    // prefetch (next queue track, whole-file into cache): background
+    // download completes without streaming, and a skip cancels it
+    const preFile = path.join(dlDir, 'prefetch.flac');
+    const preInfo = await streamSources.download(cand, preFile, null, false,
+        { background: true, controller: createController() });
+    assert.ok(preInfo && fs.readFileSync(preFile).equals(song),
+        'prefetch background download caches the whole file');
+    const slowUp = { request: async (url, opts) => {
+        if (!opts.streamTo)
+            return { status: 206, body: song.slice(0, 1),
+                headers: { 'content-range': 'bytes 0-0/' + song.length } };
+        await new Promise(r => setTimeout(r, 300));
+        if (opts.controller && opts.controller.cancelled) {
+            const e = new Error('已取消'); e.code = 'CANCELLED'; throw e;
+        }
+        throw new Error('should have been cancelled');
+    } };
+    const slowSources = new Sources(slowUp, dlDir, console);
+    slowSources.byName['酷狗'] = { links: async () => ['https://cdn.example/x.flac'] };
+    const skipController = createController();
+    const skipPromise = slowSources.download(cand,
+        path.join(dlDir, 'skip.flac'), null, false,
+        { background: true, controller: skipController });
+    setTimeout(() => skipController.cancel(), 50);
+    let skipCode = '';
+    try { await skipPromise; } catch (e) { skipCode = e.code || e.message; }
+    assert.strictEqual(skipCode, 'CANCELLED', 'skip cancels prefetch download');
     // remainder failure behind a fired prefix: one retry round, onReady
     // latched (playback not restarted), download still succeeds
     let remainderFails = 8, retryNotified = 0, readyCount = 0; // 4 chunks x 2 attempts
