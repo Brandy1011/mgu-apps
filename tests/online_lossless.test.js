@@ -4,7 +4,11 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
-const { verifyFlacHead, fits, matchKey, Sources } = require('../apps/online_lossless/sources');
+const { verifyFlacHead, verifyFlacFile, verifyLossyFile, fits, matchKey, Sources,
+    parseContentRange, rangeMatches, crc8, crc16 } =
+    require('../apps/online_lossless/sources');
+const { saveIndexAtomic, evictToCap, loadCacheIndex } =
+    require('../apps/online_lossless/cache');
 const { publicIpv4 } = require('../apps/online_lossless/uplink');
 const { Companion, privateAddress } = require('../apps/online_lossless/companion');
 const { playlistId, parseEmbed } = require('../apps/online_lossless/spotify');
@@ -23,6 +27,15 @@ function flacHead(bits, rate, seconds) {
     b[21] = (((bits - 1) & 0xf) << 4) | Math.floor(samples / 4294967296);
     b.writeUInt32BE(samples >>> 0, 22);
     return b;
+}
+// A complete FLAC frame (valid header CRC-8 + frame CRC-16) for tails.
+function flacFrame(payloadLen) {
+    const head = Buffer.from([0xff, 0xf8, 0x89, 0x18, 0x00]);
+    const frame = Buffer.concat([head, Buffer.from([crc8(head, 0, head.length)]),
+        Buffer.alloc(payloadLen || 2000, 0x42)]);
+    const tail = Buffer.alloc(2);
+    tail.writeUInt16BE(crc16(frame, 0, frame.length), 0);
+    return Buffer.concat([frame, tail]);
 }
 assert.ok(verifyFlacHead(flacHead(16, 44100, 173), 28000000, 173));
 assert.ok(verifyFlacHead(flacHead(24, 96000, 173), 49000000, 173));
@@ -152,7 +165,7 @@ function req(method, p, body) {
     // plain single stream when it does not; bytes verified either way
     const dlDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lossless-dl-'));
     const song = Buffer.concat([flacHead(16, 44100, 268),
-        Buffer.alloc(5 * 1024 * 1024, 0x33)]);
+        Buffer.alloc(5 * 1024 * 1024, 0x33), flacFrame(3000)]);
     const cand = { source: '酷狗', title: '江南', artist: '林俊杰', duration: 268, hash: 'x' };
     let active = 0, maxActive = 0, rangeCalls = 0;
     const rangeUp = { request: async (url, opts) => {
@@ -167,7 +180,9 @@ function req(method, p, body) {
         opts.streamTo.write(slice);
         if (opts.onProgress) opts.onProgress(slice.length, slice.length);
         active--;
-        return { status: 206, headers: {}, body: null, bytes: slice.length };
+        return { status: 206, body: null, bytes: slice.length,
+            headers: { 'content-range':
+                'bytes ' + m[1] + '-' + m[2] + '/' + song.length } };
     } };
     const dlSources = new Sources(rangeUp, dlDir, console);
     dlSources.byName['酷狗'] = { links: async () => ['https://cdn.example/x.flac'] };
@@ -212,7 +227,8 @@ function req(method, p, body) {
     function fakeSignals(clockFor, state) {
         const seen = { playFiles: [], buttons: [], staged: [] };
         const am = {}, pl = {};
-        pl.getValue = async name => name === 'playerState' ? state :
+        pl.getValue = async name => name === 'playerState' ?
+            (typeof state === 'function' ? state() : state) :
             { elapsed: clockFor(seen.playFiles.length) };
         const signals = {
             proxy: async iface => iface.indexOf('CommandControl') >= 0 ? am : pl,
@@ -238,6 +254,7 @@ function req(method, p, body) {
                 return { EntError: 'OK' };
             },
         };
+        seen.pl = pl; seen.am = am;
         return { signals, seen };
     }
     const fastOpts = { tmp: dlDir, observeMs: 400, kickAtMs: 100, sampleMs: 25 };
@@ -351,6 +368,128 @@ function req(method, p, body) {
     const midErr = await watchCase(4, 16);
     assert.strictEqual(midErr.seg, 0, 'mid-segment error is not buffering');
     assert.strictEqual(midErr.ended, 1, 'mid-segment error advances');
+
+    // Content-Range must match the requested interval, not just 206
+    assert.deepStrictEqual(parseContentRange('bytes 10-19/100'),
+        { start: 10, end: 19, total: 100 });
+    assert.strictEqual(parseContentRange('bytes */100'), null);
+    assert.ok(rangeMatches({ 'content-range': 'bytes 10-19/100' }, 10, 19, 100));
+    assert.ok(!rangeMatches({ 'content-range': 'bytes 0-9/100' }, 10, 19, 100),
+        'misplaced interval rejected');
+    assert.ok(!rangeMatches({}, 10, 19, 100), 'missing Content-Range rejected');
+    assert.ok(!rangeMatches({ 'content-range': 'bytes 10-19/999' }, 10, 19, 100),
+        'wrong total rejected');
+    const badRangeUp = { request: async (url, opts) => {
+        const m = /bytes=(\d+)-(\d+)/.exec((opts.headers || {}).Range || '');
+        if (!opts.streamTo)
+            return { status: 206, body: song.slice(0, 1),
+                headers: { 'content-range': 'bytes 0-0/' + song.length } };
+        const slice = song.slice(0, Number(m[2]) - Number(m[1]) + 1);
+        opts.streamTo.write(slice);
+        return { status: 206, body: null, bytes: slice.length,
+            headers: { 'content-range': 'bytes 0-' + (slice.length - 1) +
+                '/' + song.length } };
+    } };
+    const badSources = new Sources(badRangeUp, dlDir, console);
+    badSources.byName['酷狗'] = { links: async () => ['https://cdn.example/x.flac'] };
+    let badRangeFailed = false;
+    try { await badSources.download(cand, path.join(dlDir, 'bad.flac'), null); }
+    catch (_) { badRangeFailed = true; }
+    assert.ok(badRangeFailed, 'misplaced range chunks never reach the cache');
+    assert.ok(!fs.existsSync(path.join(dlDir, 'bad.flac')), 'no bad cache file');
+    // tail integrity: truncated FLAC/MP3 rejected, complete accepted
+    const tailDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lossless-tail-'));
+    const goodFlac = path.join(tailDir, 'good.flac');
+    fs.writeFileSync(goodFlac, Buffer.concat([flacHead(16, 44100, 60),
+        Buffer.alloc(1500000, 0x33), flacFrame(4000)]));
+    assert.ok(verifyFlacFile(goodFlac, 60), 'complete FLAC tail accepted');
+    const truncFlac = path.join(tailDir, 'trunc.flac');
+    const goodBytes = fs.readFileSync(goodFlac);
+    fs.writeFileSync(truncFlac, goodBytes.slice(0, goodBytes.length - 1000));
+    assert.strictEqual(verifyFlacFile(truncFlac, 60), null,
+        'truncated FLAC rejected by tail CRC');
+    const mp3Frame = Buffer.concat([Buffer.from([0xff, 0xfb, 0x90, 0x00]),
+        Buffer.alloc(413, 0x55)]); // MPEG1 L3 128k/44.1k frame = 417 bytes
+    const mp3Bytes = Buffer.concat(Array(1000).fill(mp3Frame));
+    const goodMp3 = path.join(tailDir, 'good.mp3');
+    fs.writeFileSync(goodMp3, mp3Bytes);
+    assert.ok(verifyLossyFile(goodMp3, 26), 'complete MP3 tail accepted');
+    const truncMp3 = path.join(tailDir, 'trunc.mp3');
+    fs.writeFileSync(truncMp3, mp3Bytes.slice(0, mp3Bytes.length - 100));
+    assert.strictEqual(verifyLossyFile(truncMp3, 26), null,
+        'truncated MP3 rejected by tail frame');
+    fs.readdirSync(tailDir).forEach(f => fs.unlinkSync(path.join(tailDir, f)));
+    fs.rmdirSync(tailDir);
+    // cache index: atomic write, corrupt rebuild + orphan sweep,
+    // eviction skips the playing song instead of stopping at it
+    const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lossless-cache-'));
+    const indexFile = path.join(cacheDir, 'index.json');
+    saveIndexAtomic(indexFile, [{ key: 'a', file: 'a.flac' }]);
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(indexFile, 'utf8')),
+        [{ key: 'a', file: 'a.flac' }], 'atomic index round-trips');
+    assert.ok(!fs.readdirSync(cacheDir).some(f => f.indexOf('.tmp-') >= 0),
+        'no index tmp left behind');
+    fs.writeFileSync(path.join(cacheDir, 'a.flac'), Buffer.alloc(1000));
+    fs.writeFileSync(path.join(cacheDir, 'a.cover'), Buffer.alloc(100));
+    fs.writeFileSync(path.join(cacheDir, 'orphan.flac'), Buffer.alloc(1000));
+    fs.writeFileSync(path.join(cacheDir, 'x.flac.part'), Buffer.alloc(1000));
+    fs.writeFileSync(path.join(cacheDir, 'keep.txt'), 'keep');
+    fs.writeFileSync(indexFile, '{"truncated":');
+    const rebuilt = loadCacheIndex(cacheDir, 768 * 1024 * 1024, console);
+    assert.ok(rebuilt.rebuilt, 'corrupt index rebuilt');
+    assert.strictEqual(rebuilt.index.length, 0, 'rebuilt index starts empty');
+    assert.ok(!fs.existsSync(path.join(cacheDir, 'orphan.flac')), 'orphan swept');
+    assert.ok(!fs.existsSync(path.join(cacheDir, 'a.flac')),
+        'unindexed song swept after rebuild');
+    assert.ok(!fs.existsSync(path.join(cacheDir, 'x.flac.part')), 'part swept');
+    assert.ok(fs.existsSync(path.join(cacheDir, 'keep.txt')), 'unknown file kept');
+    const evictIndex = [
+        { key: 'playing', file: 'p.flac', bytes: 600, at: 1 },
+        { key: 'old', file: 'o.flac', bytes: 600, at: 2 },
+        { key: 'new', file: 'n.flac', bytes: 600, at: 3 }];
+    evictIndex.forEach(e =>
+        fs.writeFileSync(path.join(cacheDir, e.file), Buffer.alloc(e.bytes)));
+    const evictTotal = evictToCap(evictIndex, cacheDir, 1000, 'playing');
+    assert.ok(evictTotal <= 1000, 'cap reached despite oldest playing');
+    assert.ok(evictIndex.some(e => e.key === 'playing'), 'playing song kept');
+    assert.ok(!fs.existsSync(path.join(cacheDir, 'o.flac')), 'next-oldest evicted');
+    fs.readdirSync(cacheDir).forEach(f => fs.unlinkSync(path.join(cacheDir, f)));
+    fs.rmdirSync(cacheDir);
+    // external pause/resume sync + stale watch callback after a switch
+    let extState = 'PLAYER_STATE_PAUSE';
+    const ext = fakeSignals(() => 30000, () => extState);
+    const pExt = new Player(ext.signals, console, fastOpts);
+    pExt.player = ext.seen.pl; pExt.am = ext.seen.am;
+    const extEvents = [];
+    pExt.onExternalPause = p => extEvents.push(p);
+    pExt.current = { file: 'x', tmpFile: null, tmpDir: null,
+        startedAt: Date.now() - 30000, pausedAt: 0, pausedTotal: 0,
+        externalPaused: false, durationSec: 240, seekSec: 0,
+        segmentEndSec: 0, onSegmentEnded: null, segmentNotified: false };
+    pExt.watch();
+    await new Promise(r => setTimeout(r, 1300));
+    assert.ok(pExt.paused, 'external pause freezes bookkeeping');
+    assert.deepStrictEqual(extEvents, [true], 'external pause notified');
+    extState = 'PLAYER_STATE_PLAY';
+    pExt.current.pausedAt -= 3000; // past the own-PAUSE grace period
+    await new Promise(r => setTimeout(r, 1300));
+    assert.ok(pExt.playing, 'external resume unfreezes bookkeeping');
+    assert.deepStrictEqual(extEvents, [true, false], 'external resume notified');
+    clearInterval(pExt.watchTimer);
+    const stale = fakeSignals(() => 20000, 'PLAYER_STATE_PLAY');
+    const pStale = new Player(stale.signals, console, fastOpts);
+    pStale.player = stale.seen.pl; pStale.am = stale.seen.am;
+    let staleEnded = 0;
+    pStale.onEnded = () => { staleEnded++; };
+    pStale.current = { file: 'x', tmpFile: null, tmpDir: null,
+        startedAt: Date.now() - 20000, pausedAt: 0, pausedTotal: 0,
+        externalPaused: false, durationSec: 10, seekSec: 0,
+        segmentEndSec: 0, onSegmentEnded: null, segmentNotified: false };
+    pStale.watch();
+    pStale.playGen++; // a newer play() superseded this watch
+    await new Promise(r => setTimeout(r, 1300));
+    assert.strictEqual(staleEnded, 0, 'stale watch does not advance the queue');
+    clearInterval(pStale.watchTimer);
 
     fs.readdirSync(dlDir).forEach(f => fs.unlinkSync(path.join(dlDir, f)));
     fs.rmdirSync(dlDir);

@@ -82,7 +82,13 @@ class Player {
         this.current = null;      // { file, tmpFile, startedAt, pausedAt, pausedTotal }
         this.playerError = null;
         this.onEnded = null;      // callback when the track finishes by itself
+        this.onExternalPause = null; // callback(paused): steering wheel /
+        // panel / CarPlay preemption paused or resumed the BMW player
+        // behind our back; internal bookkeeping alone never saw it, so
+        // positionSec kept walking and watch/monitor reopened or
+        // advanced the queue over the user's pause.
         this.watchTimer = null;
+        this.watchBusy = false;   // watch ticks must not overlap awaits
         this.uncertain = false;
         this.playGen = 0; // superseded play() calls must not touch current
         // A cold cached FLAC can take seconds to start while the media
@@ -276,7 +282,8 @@ class Player {
         await this.ensureIds();
         if (stale()) throw new Error('已切歌');
         this.current = { file, tmpFile: null, tmpDir: null,
-            startedAt: Date.now(), pausedAt: 0, pausedTotal: 0, durationSec: durationSec || 0,
+            startedAt: Date.now(), pausedAt: 0, pausedTotal: 0, externalPaused: false,
+            durationSec: durationSec || 0,
             seekSec: opts.seekSec || 0, segmentEndSec: opts.segmentEndSec || 0,
             onSegmentEnded: opts.onSegmentEnded || null, segmentNotified: false };
         // Connection order differs per channel in the reports: Overlay wants
@@ -366,23 +373,42 @@ class Player {
     watch() {
         clearInterval(this.watchTimer);
         const cur = this.current;
+        const gen = this.playGen;
         this.watchTimer = setInterval(async () => {
-            if (!cur || this.current !== cur || cur.pausedAt) return;
-            const segElapsed = this.positionSec();
-            if (cur.segmentEndSec > 0 && !cur.segmentNotified &&
-                segElapsed >= cur.segmentEndSec - 0.2) {
-                // Prefix snapshot ran out while the download continues:
-                // that is buffering, not the end of the song. Never let
-                // it advance the queue.
-                cur.segmentNotified = true;
-                this.playerError = null;
-                if (cur.onSegmentEnded) {
-                    try { cur.onSegmentEnded(); } catch (_) {}
+            // No overlapping ticks: the state poll below can take longer
+            // than the interval, and two ticks racing stop()/onEnded
+            // could advance the queue twice or over a fresh track.
+            if (this.watchBusy) return;
+            if (!cur || this.current !== cur) return;
+            this.watchBusy = true;
+            try {
+                const segElapsed = this.positionSec();
+                const nearSegmentEnd = cur.segmentEndSec > 0 &&
+                    segElapsed >= cur.segmentEndSec - 8;
+                if (cur.pausedAt) {
+                    // Resumed behind our back (steering wheel / panel)?
+                    // Grace period: our own PAUSE may not have landed in
+                    // the reported state yet. Segment EOF is not a pause
+                    // anyone resumes from here.
+                    if (Date.now() - cur.pausedAt > 2000) {
+                        const state = await this.playerState();
+                        if (this.current === cur && cur.pausedAt &&
+                            this.statePlaying(state) && !this.statePaused(state)) {
+                            cur.pausedTotal += Date.now() - cur.pausedAt;
+                            cur.pausedAt = 0;
+                            cur.externalPaused = false;
+                            if (this.onExternalPause) {
+                                try { this.onExternalPause(false); } catch (_) {}
+                            }
+                        }
+                    }
+                    return;
                 }
-                return;
-            }
-            if (this.playerError) {
-                if (segmentErrorAction(segElapsed, cur.segmentEndSec) === 'segment') {
+                if (cur.segmentEndSec > 0 && !cur.segmentNotified &&
+                    segElapsed >= cur.segmentEndSec - 0.2) {
+                    // Prefix snapshot ran out while the download continues:
+                    // that is buffering, not the end of the song. Never let
+                    // it advance the queue.
                     cur.segmentNotified = true;
                     this.playerError = null;
                     if (cur.onSegmentEnded) {
@@ -390,16 +416,53 @@ class Player {
                     }
                     return;
                 }
-                const cb = this.onEnded; await this.stop(false);
-                if (cb && this.current !== cur) cb(new Error('播放出错'));
-                return;
-            }
-            const elapsed = this.positionSec();
-            const durationSec = cur.durationSec || 0;
-            if (durationSec > 0 && elapsed >= durationSec + 2) {
-                const cb = this.onEnded; await this.stop(false);
-                if (cb) cb(null);
-            }
+                if (this.playerError) {
+                    if (segmentErrorAction(segElapsed, cur.segmentEndSec) === 'segment') {
+                        cur.segmentNotified = true;
+                        this.playerError = null;
+                        if (cur.onSegmentEnded) {
+                            try { cur.onSegmentEnded(); } catch (_) {}
+                        }
+                        return;
+                    }
+                    const cb = this.onEnded; await this.stop(false);
+                    // stop() bumped playGen once; anything beyond that is
+                    // a newer track/stop whose queue must not be advanced
+                    // by this stale callback (rapid track switching).
+                    if (cb && this.playGen === gen + 1) cb(new Error('播放出错'));
+                    return;
+                }
+                // External pause: the BMW player reports PAUSE while our
+                // bookkeeping thinks it is playing. Freeze position and
+                // tell the app, so reopen/advance cannot override it.
+                // A PAUSE with the player clock already at the segment
+                // end is just the snapshot EOF, not a user pause.
+                if (!cur.segmentNotified) {
+                    const state = await this.playerState();
+                    if (this.current !== cur || cur.pausedAt) return;
+                    let eofPause = false;
+                    if (this.statePaused(state) && cur.segmentEndSec > 0) {
+                        const tm = await this.playerTime();
+                        eofPause = tm !== null ?
+                            tm >= (cur.segmentEndSec - 2) * 1000 : nearSegmentEnd;
+                    }
+                    if (this.statePaused(state) && !eofPause &&
+                        this.current === cur && !cur.pausedAt) {
+                        cur.pausedAt = Date.now();
+                        cur.externalPaused = true;
+                        if (this.onExternalPause) {
+                            try { this.onExternalPause(true); } catch (_) {}
+                        }
+                        return;
+                    }
+                }
+                const elapsed = this.positionSec();
+                const durationSec = cur.durationSec || 0;
+                if (durationSec > 0 && elapsed >= durationSec + 2) {
+                    const cb = this.onEnded; await this.stop(false);
+                    if (cb && this.playGen === gen + 1) cb(null);
+                }
+            } finally { this.watchBusy = false; }
         }, 1000);
     }
     positionSec() {
@@ -417,19 +480,31 @@ class Player {
         if (!this.current || !this.current.pausedAt) return;
         this.current.pausedTotal += Date.now() - this.current.pausedAt;
         this.current.pausedAt = 0;
+        this.current.externalPaused = false;
     }
     get playing() { return !!this.current && !this.current.pausedAt; }
     get paused() { return !!this.current && !!this.current.pausedAt; }
     async pause() {
-        if (!this.current || this.current.pausedAt) return;
+        const cur = this.current;
+        if (!cur || cur.pausedAt) return;
         await this.button('PAUSE');
-        this.current.pausedAt = Date.now();
+        // Only stamp the pause we sent: a track switch or an external
+        // resume during the button round-trip must not be overwritten.
+        if (this.current === cur && !cur.pausedAt) {
+            cur.pausedAt = Date.now();
+            cur.externalPaused = false;
+        }
     }
     async resume() {
-        if (!this.current || !this.current.pausedAt) return;
+        const cur = this.current;
+        if (!cur || !cur.pausedAt) return;
+        const pausedAt = cur.pausedAt;
         await this.button('PLAY');
-        this.current.pausedTotal += Date.now() - this.current.pausedAt;
-        this.current.pausedAt = 0;
+        if (this.current === cur && cur.pausedAt === pausedAt) {
+            cur.pausedTotal += Date.now() - pausedAt;
+            cur.pausedAt = 0;
+            cur.externalPaused = false;
+        }
     }
     /** Stop playback; disconnect only our own connection. keepLink for track changes. */
     async stop(disconnect, keepGen) {

@@ -58,6 +58,92 @@ function verifyFlacHead(head, size, duration) {
     if (duration > 0 && samples > 0 && Math.abs(samples / rate - duration) > 4) return null;
     return { bits, rate, seconds: samples > 0 ? samples / rate : 0 };
 }
+/* FLAC frame CRCs: header CRC-8 (poly 0x07), frame CRC-16 (poly 0x8005).
+ * A complete FLAC ends with a whole frame whose CRC-16 matches; a
+ * truncated or range-misplaced download does not. Head-only checks let
+ * half songs into the cache (chunked transfers have no Content-Length
+ * for the uplink to catch), where they then failed on every play. */
+const CRC8_TABLE = [], CRC16_TABLE = [];
+for (let i = 0; i < 256; i++) {
+    let c8 = i, c16 = i << 8;
+    for (let k = 0; k < 8; k++) {
+        c8 = (c8 & 0x80) ? ((c8 << 1) ^ 0x07) & 0xff : (c8 << 1) & 0xff;
+        c16 = (c16 & 0x8000) ? ((c16 << 1) ^ 0x8005) & 0xffff : (c16 << 1) & 0xffff;
+    }
+    CRC8_TABLE.push(c8); CRC16_TABLE.push(c16);
+}
+function crc8(buf, from, to) {
+    let crc = 0;
+    for (let i = from; i < to; i++) crc = CRC8_TABLE[crc ^ buf[i]];
+    return crc;
+}
+function crc16(buf, from, to) {
+    let crc = 0;
+    for (let i = from; i < to; i++)
+        crc = ((crc << 8) ^ CRC16_TABLE[((crc >> 8) ^ buf[i]) & 0xff]) & 0xffff;
+    return crc;
+}
+/** FLAC frame header length at buf[i], or 0 when it is not a valid
+ * header (sync, reserved codes and the header CRC-8 all checked). */
+function flacFrameHeaderLen(buf, i) {
+    if (i + 6 > buf.length) return 0;
+    if (buf[i] !== 0xff || (buf[i + 1] & 0xfe) !== 0xf8) return 0;
+    const blockCode = buf[i + 2] >> 4, rateCode = buf[i + 2] & 0x0f;
+    const chanCode = buf[i + 3] >> 4, bpsCode = (buf[i + 3] >> 1) & 0x07;
+    if (!blockCode || rateCode === 15 || chanCode > 10 || bpsCode === 3 ||
+        (buf[i + 3] & 1)) return 0;
+    // coded frame/sample number: UTF-8 style, 1-7 bytes
+    let j = i + 4;
+    const lead = buf[j];
+    let extra = 0;
+    if (!(lead & 0x80)) extra = 0;
+    else if ((lead & 0xe0) === 0xc0) extra = 1;
+    else if ((lead & 0xf0) === 0xe0) extra = 2;
+    else if ((lead & 0xf8) === 0xf0) extra = 3;
+    else if ((lead & 0xfc) === 0xf8) extra = 4;
+    else if ((lead & 0xfe) === 0xfc) extra = 5;
+    else if (lead === 0xfe) extra = 6;
+    else return 0;
+    j++;
+    for (let k = 0; k < extra; k++, j++)
+        if (j >= buf.length || (buf[j] & 0xc0) !== 0x80) return 0;
+    if (blockCode === 6) j += 1;
+    else if (blockCode === 7) j += 2;
+    if (rateCode === 12) j += 1;
+    else if (rateCode === 13 || rateCode === 14) j += 2;
+    if (j >= buf.length) return 0;
+    if (crc8(buf, i, j) !== buf[j]) return 0;
+    return j + 1 - i;
+}
+/** True when the file ends with a complete FLAC frame (an ID3v1 tag
+ * after the audio is tolerated). Scans the last 2MiB backwards: the
+ * real last frame is checked first, false syncs inside it are small. */
+function verifyFlacTail(file, size) {
+    const ends = [size];
+    let fd;
+    try {
+        fd = fs.openSync(file, 'r');
+        if (size > 128) {
+            const tag = Buffer.alloc(3);
+            if (fs.readSync(fd, tag, 0, 3, size - 128) === 3 &&
+                tag.toString('ascii') === 'TAG') ends.push(size - 128);
+        }
+        for (const end of ends) {
+            const win = Math.min(end, 2 * 1024 * 1024);
+            const buf = Buffer.alloc(win);
+            if (fs.readSync(fd, buf, 0, win, end - win) !== win) continue;
+            for (let i = win - 8; i >= 0; i--) {
+                if (buf[i] !== 0xff || (buf[i + 1] & 0xfe) !== 0xf8) continue;
+                const headLen = flacFrameHeaderLen(buf, i);
+                if (!headLen || i + headLen + 2 > win) continue;
+                if (crc16(buf, i, win - 2) === buf.readUInt16BE(win - 2))
+                    return true;
+            }
+        }
+        return false;
+    } catch (_) { return false; }
+    finally { if (fd !== undefined) try { fs.closeSync(fd); } catch (_) {} }
+}
 function verifyFlacFile(file, duration) {
     let fd;
     try {
@@ -65,7 +151,9 @@ function verifyFlacFile(file, duration) {
         fd = fs.openSync(file, 'r');
         const head = Buffer.alloc(64);
         const n = fs.readSync(fd, head, 0, 64, 0);
-        return verifyFlacHead(head.slice(0, n), st.size, duration);
+        const info = verifyFlacHead(head.slice(0, n), st.size, duration);
+        if (!info) return null;
+        return verifyFlacTail(file, st.size) ? info : null;
     } catch (_) { return null; } finally { if (fd !== undefined) try { fs.closeSync(fd); } catch (_) {} }
 }
 
@@ -85,6 +173,48 @@ function verifyLossyHead(head, size, duration) {
     }
     return { bits: 0, rate: 0, seconds: duration || 0 };
 }
+/* MP3 tail: a complete file ends with a whole Layer III frame (ID3v1
+ * tag tolerated). Same truncated-download blind spot as FLAC. Other
+ * containers (AAC/Ogg/ftyp) keep the head + bitrate-window check only. */
+const MP3_BR_V1 = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320];
+const MP3_BR_V2 = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160];
+const MP3_SR = { 3: [44100, 48000, 32000], 2: [22050, 24000, 16000],
+    0: [11025, 12000, 8000] };
+function mp3FrameLen(buf, i) {
+    if (i + 4 > buf.length) return 0;
+    if (buf[i] !== 0xff || (buf[i + 1] & 0xe0) !== 0xe0) return 0;
+    const version = (buf[i + 1] >> 3) & 3, layer = (buf[i + 1] >> 1) & 3;
+    if (version === 1 || layer !== 1) return 0; // Layer III only
+    const brIdx = buf[i + 2] >> 4, srIdx = (buf[i + 2] >> 2) & 3;
+    const pad = (buf[i + 2] >> 1) & 1;
+    if (!brIdx || brIdx === 15 || srIdx === 3) return 0;
+    const br = (version === 3 ? MP3_BR_V1 : MP3_BR_V2)[brIdx] * 1000;
+    const sr = MP3_SR[version][srIdx];
+    return Math.floor((version === 3 ? 144 : 72) * br / sr) + pad;
+}
+function verifyMp3Tail(file, size) {
+    const ends = [size];
+    let fd;
+    try {
+        fd = fs.openSync(file, 'r');
+        if (size > 128) {
+            const tag = Buffer.alloc(3);
+            if (fs.readSync(fd, tag, 0, 3, size - 128) === 3 &&
+                tag.toString('ascii') === 'TAG') ends.push(size - 128);
+        }
+        for (const end of ends) {
+            const win = Math.min(end, 256 * 1024);
+            const buf = Buffer.alloc(win);
+            if (fs.readSync(fd, buf, 0, win, end - win) !== win) continue;
+            for (let i = win - 4; i >= 0; i--) {
+                const len = mp3FrameLen(buf, i);
+                if (len > 4 && i + len === win) return true;
+            }
+        }
+        return false;
+    } catch (_) { return false; }
+    finally { if (fd !== undefined) try { fs.closeSync(fd); } catch (_) {} }
+}
 function verifyLossyFile(file, duration) {
     let fd;
     try {
@@ -92,8 +222,30 @@ function verifyLossyFile(file, duration) {
         fd = fs.openSync(file, 'r');
         const head = Buffer.alloc(64);
         const n = fs.readSync(fd, head, 0, 64, 0);
-        return verifyLossyHead(head.slice(0, n), st.size, duration);
+        const info = verifyLossyHead(head.slice(0, n), st.size, duration);
+        if (!info) return null;
+        const mp3 = head.toString('ascii', 0, 3) === 'ID3' ||
+            (head[0] === 0xff && (head[1] & 0xe0) === 0xe0);
+        if (mp3 && !verifyMp3Tail(file, st.size)) return null;
+        return info;
     } catch (_) { return null; } finally { if (fd !== undefined) try { fs.closeSync(fd); } catch (_) {} }
+}
+
+/** Parse a Content-Range header; null when absent/malformed. Range
+ * replies must be checked against the requested interval: a CDN that
+ * answers a different interval still returns 206 with the right byte
+ * count, and the misplaced bytes used to pass size checks into cache. */
+function parseContentRange(header) {
+    const m = /^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/.exec(String(header || '').trim());
+    if (!m) return null;
+    return { start: Number(m[1]), end: Number(m[2]),
+        total: m[3] === '*' ? 0 : Number(m[3]) };
+}
+function rangeMatches(headers, start, end, total) {
+    const cr = parseContentRange((headers || {})['content-range']);
+    if (!cr || cr.start !== start || cr.end !== end) return false;
+    if (total > 0 && cr.total > 0 && cr.total !== total) return false;
+    return true;
 }
 
 /* ---------------- Kugou ---------------- */
@@ -454,7 +606,8 @@ class Sources {
                 throw e;
             }
             if (r.status === 200 && r.bytes >= total) return; // Range ignored, whole file landed
-            if (r.status !== 206 || r.bytes !== threshold)
+            if (r.status !== 206 || r.bytes !== threshold ||
+                !rangeMatches(r.headers, 0, threshold - 1, total))
                 throw new Error('前缀下载不完整 ' + r.bytes + '/' + threshold);
             const info = this._verifyHead(part, total, duration, lossy);
             if (!info) throw new Error(lossy ? '不是完整歌曲' : '不是真无损');
@@ -549,6 +702,9 @@ class Sources {
                         onProgress: n => { got[i] = n; report(); } });
                     ws.end(); await done;
                     if (r.status !== 206) throw new Error('HTTP ' + r.status);
+                    if (!rangeMatches(r.headers, start, end, total))
+                        throw new Error('分片区间不符 ' +
+                            ((r.headers || {})['content-range'] || '无 Content-Range'));
                     if (r.bytes !== end - start + 1)
                         throw new Error('分片不完整 ' + r.bytes + '/' + (end - start + 1));
                     got[i] = r.bytes; report();
@@ -649,5 +805,7 @@ class Sources {
     }
 }
 
-module.exports = { Sources, verifyFlacHead, verifyFlacFile, verifyLossyHead, verifyLossyFile,
+module.exports = { Sources, verifyFlacHead, verifyFlacFile, verifyFlacTail,
+    verifyLossyHead, verifyLossyFile, verifyMp3Tail,
+    parseContentRange, rangeMatches, crc8, crc16, flacFrameHeaderLen,
     fits, matchKey, MIGU_HEADERS, createController };

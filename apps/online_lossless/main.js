@@ -15,7 +15,9 @@ const { setImage } = require('./kit/record');
 const font = require('./font');
 const qrcode = require('./qr_vendor');
 const { Uplink } = require('./uplink');
-const { Sources, matchKey, fits, createController } = require('./sources');
+const { Sources, matchKey, fits, createController,
+    verifyFlacFile, verifyLossyFile } = require('./sources');
+const { saveIndexAtomic, evictToCap, loadCacheIndex } = require('./cache');
 const { bufferedSeconds, makeSnapshot, fallbackNeeded, MAX_REOPEN_FAILS,
     reopenBackoffMs, reopenSeekPos } = require('./progressive');
 const { fetchPlaylist } = require('./spotify');
@@ -46,6 +48,9 @@ const mb = n => (n / 1048576).toFixed(0) + 'MB';
 mgu.run({
     async start(ctx) {
         const { ui, settings, log } = ctx;
+        // One line so a car log settles the head-unit Node version
+        // (8.9 vs 8.16 decides which syntax is safe) for good.
+        log.info('[lossless] node ' + process.version);
         const cacheDir = path.join(ctx.dataDir, 'cache');
         try { fs.mkdirSync(ctx.dataDir); } catch (_) {}
         try { fs.mkdirSync(cacheDir); } catch (_) {} // no {recursive} on car Node 8
@@ -77,15 +82,47 @@ mgu.run({
 
         /* ---------- cache index ---------- */
         const indexFile = path.join(cacheDir, 'index.json');
-        let cacheIndex = [];
-        try { cacheIndex = JSON.parse(fs.readFileSync(indexFile, 'utf8')) || []; } catch (_) {}
-        const saveIndex = () => { try { fs.writeFileSync(indexFile, JSON.stringify(cacheIndex)); } catch (_) {} };
+        // Atomic writes + startup reconciliation (orphan sweep, cap
+        // re-applied): a power cut used to corrupt index.json and turn
+        // every cached song into an unevictable orphan.
+        let cacheIndex = loadCacheIndex(cacheDir, CACHE_CAP, log).index;
+        const saveIndex = () => {
+            try { saveIndexAtomic(indexFile, cacheIndex); } catch (_) {}
+        };
         const cacheKey = item => matchKey(item.title) + '|' + matchKey(item.artist);
+        const validatedCache = {}; // file|size|mtime -> true
         function cacheFind(item, kind) {
             const hit = cacheIndex.find(e => e.key === cacheKey(item) &&
                 (e.kind || 'flac') === (kind || 'flac'));
-            if (hit && fs.existsSync(path.join(cacheDir, hit.file))) return hit;
-            return null;
+            if (!hit) return null;
+            const file = path.join(cacheDir, hit.file);
+            let st;
+            try { st = fs.statSync(file); } catch (_) { st = null; }
+            if (!st || !st.isFile() || st.size <= 0) {
+                cacheIndex = cacheIndex.filter(e => e !== hit);
+                saveIndex();
+                return null;
+            }
+            // Existence is not integrity: a truncated/corrupt cached
+            // file used to be retried forever. Verify head + tail frame
+            // once per file version; a bad entry is invalidated and
+            // deleted so the song re-downloads / falls back instead.
+            const stamp = hit.file + '|' + st.size + '|' + Math.round(st.mtimeMs || 0);
+            if (!validatedCache[stamp]) {
+                const dur = hit.duration || item.duration || 0;
+                const okFile = (hit.kind || 'flac') === 'lossy' ?
+                    verifyLossyFile(file, dur) : verifyFlacFile(file, dur);
+                if (!okFile) {
+                    log.warn('[lossless] bad cache invalidated: ' + hit.title);
+                    cacheIndex = cacheIndex.filter(e => e !== hit);
+                    try { fs.unlinkSync(file); } catch (_) {}
+                    saveIndex();
+                    return null;
+                }
+                validatedCache[stamp] = true;
+                hit.bytes = st.size;
+            }
+            return hit;
         }
         // Best cached copy of a song, FLAC before lossy. A cached song must
         // play straight from disk: no search, no re-download, ever.
@@ -111,16 +148,10 @@ mgu.run({
                 duration: item.duration, file: path.basename(file), bytes: info.bytes,
                 source: info.source, bits: info.bits, rate: info.rate, at: Date.now() };
             cacheIndex.push(entry);
-            // evict oldest beyond the cap, never the playing track
-            let total = cacheIndex.reduce((n, e) => n + (e.bytes || 0), 0);
-            cacheIndex.sort((a, b) => a.at - b.at);
-            while (total > CACHE_CAP && cacheIndex.length > 1) {
-                const victim = cacheIndex[0];
-                if (queue[currentIdx] && cacheKey(queue[currentIdx]) === victim.key) break;
-                total -= victim.bytes || 0;
-                try { fs.unlinkSync(path.join(cacheDir, victim.file)); } catch (_) {}
-                cacheIndex.shift();
-            }
+            // Evict oldest beyond the cap, skipping (not stopping at)
+            // the playing track, so the cap cannot stay exceeded.
+            evictToCap(cacheIndex, cacheDir, CACHE_CAP,
+                queue[currentIdx] ? cacheKey(queue[currentIdx]) : null);
             saveIndex();
             return entry;
         }
@@ -213,6 +244,15 @@ mgu.run({
                     try { fs.unlinkSync(snap); } catch (_) {}
                     return;
                 }
+                if (stream.userPaused) {
+                    // Paused while the snapshot was being made: sounding
+                    // now, even briefly, overrides the user's pause.
+                    // Resume re-enters with the saved readyInfo.
+                    try { fs.unlinkSync(snap); } catch (_) {}
+                    busy = '已暂停：' + cand.title;
+                    updateButtons();
+                    return;
+                }
                 busy = '正在播放：' + cand.title;
                 nowKind = stream.kind; // badge matches the snapshot actually playing
                 await player.play(snap, duration, {
@@ -247,12 +287,20 @@ mgu.run({
         function segmentEnded(stream) {
             if (stream.token !== playToken || stream.reopened) return;
             stream.buffering = true;
+            // VBR: the real audio can end seconds before the byte
+            // estimate. Adopt the actual position as the segment end
+            // so the monitor reopens/buffers now instead of waiting
+            // out the estimate in silence.
+            const pos = player.positionSec();
+            if (pos > 0 && pos < stream.segmentEndSec)
+                stream.segmentEndSec = pos;
             busy = '缓冲中：' + stream.cand.title;
             say('缓冲中…');
             updateButtons();
         }
         async function reopenStream(stream, file, segmentEndSec, complete) {
-            if (stream.reopening || stream.token !== playToken) return;
+            if (stream.reopening || stream.token !== playToken ||
+                stream.userPaused) return;
             stream.reopening = true;
             stream.lastReopenAt = Date.now();
             try {
@@ -291,9 +339,13 @@ mgu.run({
                 } else {
                     stream.segmentEndSec = segmentEndSec;
                 }
-                if (stream.pauseWanted) {
+                if (stream.pauseWanted || stream.userPaused) {
+                    // Paused during the reopen round-trip: do not leave
+                    // it sounding over the user's pause.
                     stream.pauseWanted = false;
+                    stream.pausedPosSec = player.positionSec();
                     await player.pause();
+                    busy = '已暂停：' + stream.cand.title;
                 }
                 updateButtons();
             } catch (e) {
@@ -320,11 +372,16 @@ mgu.run({
         async function maybeBufferReopen(stream) {
             // Only a sequential download has a usable longer prefix;
             // parallel remainder bytes have holes and cannot snapshot.
-            if (stream.mode !== 'sequential' || stream.reopening) return;
+            if (stream.mode !== 'sequential' || stream.reopening ||
+                stream.userPaused) return;
             const duration = stream.cand.duration || 0;
             const haveSec = bufferedSeconds(stream.contiguousBytes, stream.total, duration, stream.kind);
-            if (stream.contiguousBytes < stream.snapshotBytes + 512 * 1024 ||
-                haveSec < stream.segmentEndSec + 6) {
+            // Once actually buffering (early VBR EOF), a shorter lead
+            // is enough: waiting for the full estimate is silence.
+            const needBytes = stream.buffering ? 256 * 1024 : 512 * 1024;
+            const needSec = stream.buffering ? 4 : 6;
+            if (stream.contiguousBytes < stream.snapshotBytes + needBytes ||
+                haveSec < stream.segmentEndSec + needSec) {
                 if (!stream.buffering) segmentEnded(stream);
                 return;
             }
@@ -338,7 +395,8 @@ mgu.run({
                 log.warn('[lossless] buffer snapshot: ' + (e.message || e));
                 return;
             }
-            if (stream.token !== playToken || player.paused) {
+            if (stream.token !== playToken || player.paused ||
+                stream.userPaused) {
                 try { fs.unlinkSync(snap); } catch (_) {}
                 return;
             }
@@ -637,6 +695,7 @@ mgu.run({
                 hit.meta = 1;
                 if (cover) hit.tagged = 1;
                 if (cand.album) hit.album = cand.album;
+                try { hit.bytes = fs.statSync(file).size; } catch (_) {}
                 if (cacheIndex.indexOf(hit) >= 0) saveIndex();
             }
         }
@@ -817,6 +876,33 @@ mgu.run({
             else if (cmd === 'next') playAt(Math.min(queue.length - 1, currentIdx + 1));
             else if (cmd === 'play') togglePlay();
         }
+        // Steering wheel / panel / CarPlay preemption pauses the BMW
+        // player behind our back: fold it into the same userPaused
+        // intent the app button uses, so the monitor cannot reopen or
+        // advance over it, and an external resume restarts a prefix
+        // that was held back while paused.
+        player.onExternalPause = paused => {
+            const stream = activeStream;
+            if (stream && stream.token === playToken) {
+                if (paused) {
+                    stream.userPaused = true;
+                    stream.pausedPosSec = player.positionSec();
+                    busy = '已暂停：' + stream.cand.title;
+                } else {
+                    stream.userPaused = false;
+                    stream.pausedPosSec = 0;
+                    if (busy.indexOf('已暂停') === 0) busy = '';
+                    if (!stream.playing && stream.completeReady && stream.hit)
+                        reopenStream(stream,
+                            path.join(cacheDir, stream.hit.file), 0, true);
+                    else if (!stream.playing && stream.readyInfo &&
+                        !stream.complete)
+                        stream.prefixPromise =
+                            startPrefix(stream, stream.readyInfo);
+                }
+            }
+            updateButtons();
+        };
 
         /* ---------- phone companion ---------- */
         const companion = new Companion({
