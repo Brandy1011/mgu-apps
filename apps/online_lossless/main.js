@@ -16,7 +16,8 @@ const font = require('./font');
 const qrcode = require('./qr_vendor');
 const { Uplink } = require('./uplink');
 const { Sources, matchKey, fits, createController } = require('./sources');
-const { bufferedSeconds, makeSnapshot } = require('./progressive');
+const { bufferedSeconds, makeSnapshot, fallbackNeeded, MAX_REOPEN_FAILS,
+    reopenBackoffMs, reopenSeekPos } = require('./progressive');
 const { fetchPlaylist } = require('./spotify');
 const { Player } = require('./player');
 const { Companion } = require('./companion');
@@ -48,6 +49,14 @@ mgu.run({
         const cacheDir = path.join(ctx.dataDir, 'cache');
         try { fs.mkdirSync(ctx.dataDir); } catch (_) {}
         try { fs.mkdirSync(cacheDir); } catch (_) {} // no {recursive} on car Node 8
+        // Prefix snapshots from a previous run are dead weight (2-4MiB
+        // each, never indexed, never evicted): sweep them at startup.
+        try {
+            fs.readdirSync(cacheDir).forEach(f => {
+                if (f.indexOf('.stream-') === 0)
+                    try { fs.unlinkSync(path.join(cacheDir, f)); } catch (_) {}
+            });
+        } catch (_) {}
         const uplink = new Uplink(ctx.dataDir, log);
         const sources = new Sources(uplink, ctx.dataDir, log);
         const player = new Player(ctx.signals, log);
@@ -168,6 +177,16 @@ mgu.run({
          * Prefix start failure falls back to whole-file play (old path). */
         async function startPrefix(stream, ready) {
             const cand = stream.cand;
+            stream.readyInfo = ready;
+            if (stream.userPaused) {
+                // Paused before the prefix could start: keep downloading,
+                // do not sound. Resume re-enters here with readyInfo.
+                stream.mode = ready.mode;
+                stream.total = ready.total || stream.total;
+                busy = '已暂停：' + cand.title;
+                updateButtons();
+                return;
+            }
             try {
                 if (stream.token !== playToken || stream.controller.cancelled) return;
                 stream.mode = ready.mode;
@@ -200,16 +219,25 @@ mgu.run({
                     segmentEndSec: stream.segmentEndSec,
                     onSegmentEnded: () => segmentEnded(stream),
                 });
-                if (stream.token !== playToken) return;
+                if (stream.token !== playToken) {
+                    try { fs.unlinkSync(snap); } catch (_) {}
+                    return;
+                }
                 stream.playing = true;
                 stream.buffering = false;
-                busy = '';
+                if (stream.userPaused) {
+                    stream.pausedPosSec = player.positionSec();
+                    await player.pause();
+                    busy = '已暂停：' + cand.title;
+                } else busy = '';
                 say('边下边播 ' + (ready.source || stream.source || '') +
                     (stream.kind === 'lossy' ? ' 有损' : ' FLAC'));
                 // Player staged its own copy/hardlink; snapshot path can go.
                 try { fs.unlinkSync(snap); } catch (_) {}
                 updateButtons();
             } catch (e) {
+                if (stream.snapshotFile)
+                    try { fs.unlinkSync(stream.snapshotFile); } catch (_) {}
                 stream.prefixFailed = true;
                 log.warn('[lossless] prefix start: ' + (e.message || e));
                 if (stream.token === playToken && !stream.complete)
@@ -230,13 +258,16 @@ mgu.run({
             try {
                 // Prefer the BMW player's own clock; wall position is
                 // only the fallback (buffering can reset the clock).
-                let pos = player.positionSec();
-                const elapsed = await player.playerTime().catch(() => null);
-                if (elapsed !== null && elapsed > 1000) pos = elapsed / 1000;
-                pos = Math.max(0, Math.min(pos,
-                    stream.segmentEndSec > 0 ? stream.segmentEndSec - 0.2 : pos));
                 const duration = stream.cand.duration ||
                     (stream.hit && stream.hit.duration) || 0;
+                const elapsed = await player.playerTime().catch(() => null);
+                const pos = reopenSeekPos(
+                    elapsed !== null && elapsed > 1000 ? elapsed / 1000 : null,
+                    (stream.userPaused || stream.reopenGivenUp) &&
+                        stream.pausedPosSec > 0 ? stream.pausedPosSec :
+                        player.positionSec(),
+                    stream.segmentEndSec, duration);
+                stream.resumePosSec = pos;
                 await player.play(file, duration, {
                     seekSec: pos,
                     segmentEndSec: complete ? 0 : segmentEndSec,
@@ -244,6 +275,10 @@ mgu.run({
                 });
                 if (stream.token !== playToken) return;
                 stream.buffering = false;
+                stream.reopenFails = 0;
+                stream.nextReopenAt = 0;
+                stream.reopenGivenUp = false;
+                stream.pausedPosSec = 0;
                 busy = '';
                 if (complete) {
                     stream.reopened = true;
@@ -252,6 +287,7 @@ mgu.run({
                     download = null;
                     say('已下载 ' + (stream.info ? stream.info.source : '') +
                         (stream.kind === 'lossy' ? ' 有损' : ' FLAC 无损'));
+                    prefetchNext();
                 } else {
                     stream.segmentEndSec = segmentEndSec;
                 }
@@ -262,8 +298,21 @@ mgu.run({
                 updateButtons();
             } catch (e) {
                 log.warn('[lossless] reopen: ' + (e.message || e));
-                if (stream.token === playToken && complete && stream.buffering)
-                    busy = '缓冲中：' + stream.cand.title;
+                if (stream.token === playToken) {
+                    // Bounded retries with backoff: reopening every ~2 s
+                    // forever makes the song jump on the same phrase.
+                    stream.reopenFails = (stream.reopenFails || 0) + 1;
+                    stream.nextReopenAt = Date.now() +
+                        reopenBackoffMs(stream.reopenFails);
+                    if (stream.reopenFails >= MAX_REOPEN_FAILS) {
+                        stream.reopenGivenUp = true;
+                        stream.userPaused = true;
+                        busy = '续播失败，点播放重试：' + stream.cand.title;
+                        say('续播失败，点播放重试');
+                    } else if (complete && stream.buffering) {
+                        busy = '缓冲中：' + stream.cand.title;
+                    }
+                }
             } finally {
                 stream.reopening = false;
             }
@@ -300,7 +349,9 @@ mgu.run({
         setInterval(() => {
             const stream = activeStream;
             if (!stream || stream.token !== playToken || !stream.playing ||
-                stream.reopening || player.paused || stream.pauseWanted) return;
+                stream.reopening || player.paused || stream.pauseWanted ||
+                stream.userPaused || stream.reopenGivenUp) return;
+            if (Date.now() < (stream.nextReopenAt || 0)) return;
             if (Date.now() - (stream.lastReopenAt || 0) < 2000) return;
             const pos = player.positionSec();
             if (stream.completeReady && stream.hit &&
@@ -313,8 +364,11 @@ mgu.run({
         async function playAt(idx) {
             if (idx < 0 || idx >= queue.length) return;
             const token = ++playToken;
+            let pauseIntent = false; // user pause during download, across kinds
             if (activeStream) {
                 activeStream.controller.cancel();
+                if (activeStream.snapshotFile)
+                    try { fs.unlinkSync(activeStream.snapshotFile); } catch (_) {}
                 activeStream = null;
             }
             sharedFloorMs = 0;
@@ -350,6 +404,9 @@ mgu.run({
                         snapshotBytes: 0, segmentEndSec: 0, mode: '',
                         source: '', info: null, hit: null, reopening: false,
                         pauseWanted: false, lastReopenAt: 0,
+                        userPaused: pauseIntent, readyInfo: null, pausedPosSec: 0,
+                        resumePosSec: 0, reopenFails: 0, nextReopenAt: 0,
+                        reopenGivenUp: false,
                     };
                     activeStream = stream;
                     // Cover rides along with the download instead of after it.
@@ -372,6 +429,7 @@ mgu.run({
                                 },
                             });
                     } catch (e) {
+                        if (stream.userPaused) pauseIntent = true;
                         if (activeStream === stream) activeStream = null;
                         download = null;
                         // A sounding prefix must not overlap the fallback.
@@ -408,6 +466,15 @@ mgu.run({
                             if (token === playToken)
                                 loadCover(cand, hit).catch(() => {});
                         }, 1500);
+                        return;
+                    }
+                    if (stream.userPaused) {
+                        // Paused during download: file is cached and
+                        // ready, but sounding now would override the
+                        // user's pause. Resume reopens it at pausedPosSec.
+                        nowKind = kind;
+                        item.source = hit.source || cand.source;
+                        busy = '已暂停：' + cand.title;
                         return;
                     }
                     if (activeStream === stream) activeStream = null;
@@ -484,16 +551,16 @@ mgu.run({
                     if (token !== playToken) return;
                     if (cand) item = queue[idx] = cand;
                 }
-                let flacError = null;
+                let flacError = null, flacOk = false;
                 if (cand) {
-                    try { await tryKind('flac', cand); }
+                    try { await tryKind('flac', cand); flacOk = true; }
                     catch (e) {
                         if (token !== playToken) return;
                         flacError = e;
                         log.warn('[lossless] flac: ' + (e.message || e));
                     }
                 }
-                if (!player.playing) {
+                if (fallbackNeeded(flacOk, player.playing, player.paused && !pauseIntent)) {
                     // No true FLAC playable (VIP / no link / player silent):
                     // domestic ordinary quality in the car, not silence.
                     try {
@@ -584,7 +651,8 @@ mgu.run({
         setInterval(async () => {
             if (sharing) return;
             const now = currentIdx >= 0 ? queue[currentIdx] : null;
-            if (!now || (!player.playing && !player.paused)) { clearShared(); return; }
+            if (!now || (!player.playing && !player.paused) ||
+                (activeStream && !activeStream.playing)) { clearShared(); return; }
             sharing = true;
             try {
                 const elapsed = await player.playerTime();
@@ -608,13 +676,13 @@ mgu.run({
             } catch (_) {} finally { sharing = false; }
         }, 1000);
         let pendingTag = null; // cached song to retag once idle, not at start
-        let prefetching = false;
+        let prefetching = false, prefetchWanted = false;
         // While a song plays, fetch the next two queue entries in the
         // background (Spotify entries resolved too), so skipping ahead
         // starts from cache instead of a fresh ~30MB wait. Sequential on
         // purpose: parallel prefetches would fight over the hotspot.
         async function prefetchNext() {
-            if (prefetching) return;
+            if (prefetching) { prefetchWanted = true; return; }
             prefetching = true;
             try {
                 for (let ahead = 1; ahead <= 2; ahead++) {
@@ -622,8 +690,15 @@ mgu.run({
                     // prefetch IO competing with the player start is a
                     // still-clock failure. In-flight downloads cannot be
                     // cancelled, but no new one starts until playback is up.
-                    while (busy || activeStream)
+                    // Bounded wait: a stream stuck buffering/paused must
+                    // not hang prefetch forever, and a track change
+                    // abandons this round (the wanted flag reruns it).
+                    const waitStart = Date.now(), waitIdx = currentIdx;
+                    while (busy || activeStream) {
+                        if (currentIdx !== waitIdx) return;
+                        if (Date.now() - waitStart > 120000) return;
                         await new Promise(r => setTimeout(r, 500));
+                    }
                     const idx = currentIdx + ahead;
                     const next = queue[idx];
                     if (!next || cacheFindAny(next)) continue;
@@ -659,7 +734,13 @@ mgu.run({
                             log.warn('[lossless] prefetch: ' + (e.message || e));
                     }
                 }
-            } finally { prefetching = false; }
+            } finally {
+                prefetching = false;
+                if (prefetchWanted) {
+                    prefetchWanted = false;
+                    prefetchNext();
+                }
+            }
         }
         player.onEnded = err => {
             clearShared();
@@ -676,12 +757,50 @@ mgu.run({
             }
         };
         async function togglePlay() {
+            const stream = activeStream;
+            if (stream && stream.reopenGivenUp) {
+                // Manual retry after bounded reopen failures.
+                stream.reopenGivenUp = false;
+                stream.reopenFails = 0;
+                stream.nextReopenAt = 0;
+                stream.userPaused = false;
+                stream.pausedPosSec = stream.resumePosSec || stream.pausedPosSec;
+                if (stream.completeReady && stream.hit)
+                    reopenStream(stream, path.join(cacheDir, stream.hit.file), 0, true);
+                else if (stream.readyInfo && !stream.playing)
+                    stream.prefixPromise = startPrefix(stream, stream.readyInfo);
+                updateButtons();
+                return;
+            }
+            if (stream && !stream.playing && (stream.userPaused || !player.paused)) {
+                // Downloading, prefix not sounding yet (or paused before
+                // it could start): toggle the intent, never restart the
+                // track or resume the previous song underneath.
+                stream.userPaused = !stream.userPaused;
+                if (stream.userPaused) {
+                    if (player.playing) await player.pause();
+                    busy = '已暂停：' + stream.cand.title;
+                } else if (stream.completeReady && stream.hit) {
+                    busy = '';
+                    reopenStream(stream, path.join(cacheDir, stream.hit.file), 0, true);
+                } else if (stream.readyInfo) {
+                    busy = '';
+                    stream.prefixPromise = startPrefix(stream, stream.readyInfo);
+                } else {
+                    busy = '正在下载：' + stream.cand.title;
+                }
+                updateButtons();
+                return;
+            }
             if (player.playing) {
-                if (activeStream && activeStream.reopening)
-                    activeStream.pauseWanted = true;
+                if (stream) {
+                    stream.userPaused = true;
+                    stream.pausedPosSec = player.positionSec();
+                    if (stream.reopening) stream.pauseWanted = true;
+                }
                 await player.pause();
             } else if (player.paused) {
-                const stream = activeStream;
+                if (stream) { stream.userPaused = false; stream.pausedPosSec = 0; }
                 if (stream && stream.buffering) {
                     // Segment is at EOF: a PLAY button could restart it.
                     // Just clear the pause bookkeeping; the monitor

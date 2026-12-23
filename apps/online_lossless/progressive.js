@@ -100,4 +100,39 @@ function makeSnapshot(partFile, snapshotFile, bytes, kind) {
     });
 }
 
-module.exports = { thresholdBytes, bufferedSeconds, makeSnapshot };
+/** Lossy fallback only when the FLAC attempt actually failed: a user
+ * pause during buffer-then-play leaves player.playing false, which is
+ * not a failure and must never trigger a lossy re-download. */
+function fallbackNeeded(flacOk, playing, paused) {
+    return !flacOk && !playing && !paused;
+}
+
+const MAX_REOPEN_FAILS = 5;
+/** Backoff between complete-file reopen attempts: 2s,4s,8s,16s,30s cap. */
+function reopenBackoffMs(fails) {
+    return Math.min(30000, 2000 * Math.pow(2, Math.max(0, fails - 1)));
+}
+
+/** A player error near the (byte-estimated) segment end is the snapshot
+ * running out, not a song error: FLAC is VBR, so the real audio can end
+ * seconds before the estimate. Wide tolerance; the reopen/buffer path
+ * recovers either way, only a mid-segment error advances the queue. */
+function segmentErrorAction(positionSec, segmentEndSec) {
+    if (segmentEndSec > 0 && positionSec >= segmentEndSec - 8) return 'segment';
+    return 'error';
+}
+
+/** Seek target for the reopen: BMW clock (actual audio position) wins;
+ * never clamp to the byte-estimated segment end, which would repeat
+ * seconds when the real segment ran longer than the estimate. */
+function reopenSeekPos(clockSec, wallSec, segmentEndSec, durationSec) {
+    let pos = clockSec !== null && clockSec !== undefined && clockSec > 1 ?
+        clockSec : wallSec;
+    pos = Math.max(0, pos || 0);
+    if (durationSec > 0) pos = Math.min(pos, Math.max(0, durationSec - 0.5));
+    return pos;
+}
+
+module.exports = { thresholdBytes, bufferedSeconds, makeSnapshot,
+    fallbackNeeded, MAX_REOPEN_FAILS, reopenBackoffMs,
+    segmentErrorAction, reopenSeekPos };

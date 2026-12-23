@@ -16,6 +16,7 @@
 const fs = require('fs');
 const path = require('path');
 const { readFlacHead } = require('./cover');
+const { segmentErrorAction } = require('./progressive');
 
 const COMMAND = 'org.genivi.am.commandinterface.CommandControl';
 const PLAYER = 'de.bmw.infotainment.entertainment.mediaplayer.MediaPlayer';
@@ -200,7 +201,7 @@ class Player {
         const cur = current || this.current;
         const durationSec = cur && cur.durationSec > 0 ? cur.durationSec : 0;
         const endMs = durationSec > 0 ? durationSec * 1000 : Infinity;
-        let last = null, elapsed = null, state = null, kicked = 0;
+        let last = null, elapsed = null, state = null, kicked = 0, advancing = false;
         const samples = [];
         for (let t = 0; t < this.observeMs && !this.playerError; t += this.sampleMs) {
             if (gen !== undefined && gen !== this.playGen)
@@ -215,9 +216,11 @@ class Player {
             // seek-reopen the clock must also have reached the seek target,
             // otherwise pre-seek samples would fake proof at position 0.
             const seekMs = cur && cur.seekSec > 0 ? cur.seekSec * 1000 : 0;
-            if (now !== null && last !== null && now > last && now < endMs &&
-                now >= seekMs - 2500)
-                return { proof: true, elapsed: now, state, samples };
+            if (now !== null && last !== null && now > last && now < endMs) {
+                advancing = true;
+                if (now >= seekMs - 2500)
+                    return { proof: true, elapsed: now, state, samples };
+            }
             elapsed = now;
             last = now;
             if (t + this.sampleMs >= this.kickAtMs && kicked === 0) {
@@ -236,6 +239,11 @@ class Player {
             }
         }
         if (!state) state = await this.playerState();
+        // Clock advancing but never reaching the seek target inside the
+        // window: sound is playing, just not where we asked. Accept it
+        // instead of stopping a sounding song and reopening in a loop.
+        if (advancing && elapsed !== null && elapsed < endMs)
+            return { proof: true, elapsed, state, samples };
         return { proof: false, elapsed, state, samples };
     }
     /**
@@ -374,8 +382,7 @@ class Player {
                 return;
             }
             if (this.playerError) {
-                if (cur.segmentEndSec > 0 &&
-                    segElapsed >= cur.segmentEndSec - 2) {
+                if (segmentErrorAction(segElapsed, cur.segmentEndSec) === 'segment') {
                     cur.segmentNotified = true;
                     this.playerError = null;
                     if (cur.onSegmentEnded) {

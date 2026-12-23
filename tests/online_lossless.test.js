@@ -10,6 +10,9 @@ const { Companion, privateAddress } = require('../apps/online_lossless/companion
 const { playlistId, parseEmbed } = require('../apps/online_lossless/spotify');
 const coverLib = require('../apps/online_lossless/cover');
 const { Player, stripCopy } = require('../apps/online_lossless/player');
+const { thresholdBytes, bufferedSeconds, makeSnapshot, fallbackNeeded,
+    MAX_REOPEN_FAILS, reopenBackoffMs, segmentErrorAction,
+    reopenSeekPos } = require('../apps/online_lossless/progressive');
 
 // FLAC head: 16bit/44.1kHz, 173 s
 function flacHead(bits, rate, seconds) {
@@ -271,6 +274,83 @@ function req(method, p, body) {
     assert.ok(outcomes.every(o => o === 'ok' || o === '已切歌'),
         'superseded play is clean, no duration crash: ' + outcomes);
     await p3.stop(false);
+
+
+    // progressive: threshold / buffered-seconds estimates
+    assert.strictEqual(thresholdBytes('flac', 30 * 1024 * 1024, 240), 2 * 1024 * 1024,
+        'typical FLAC buffers the 2MiB floor');
+    assert.strictEqual(thresholdBytes('flac', 0, 0), 3 * 1024 * 1024, 'unknown size FLAC 3MiB');
+    assert.strictEqual(thresholdBytes('lossy', 0, 0), 512 * 1024, 'unknown size lossy 512KiB');
+    assert.ok(thresholdBytes('lossy', 10 * 1024 * 1024, 240) <= 1024 * 1024, 'lossy capped 1MiB');
+    assert.ok(Math.abs(bufferedSeconds(2 * 1024 * 1024, 30 * 1024 * 1024, 240, 'flac') - 16) < 0.1,
+        '2MiB of 30MiB/240s is ~16s');
+    // pause is not failure: no lossy fallback after a successful FLAC
+    // attempt even when the user paused during buffer-then-play
+    assert.strictEqual(fallbackNeeded(true, false, true), false, 'paused FLAC: no fallback');
+    assert.strictEqual(fallbackNeeded(true, false, false), false, 'succeeded FLAC: no fallback');
+    assert.strictEqual(fallbackNeeded(false, false, false), true, 'failed FLAC: fallback');
+    assert.strictEqual(fallbackNeeded(false, true, false), false, 'still sounding: no fallback');
+    assert.strictEqual(fallbackNeeded(false, false, true), false, 'paused previous: no fallback');
+    // reopen retries are bounded with backoff
+    assert.strictEqual(reopenBackoffMs(1), 2000);
+    assert.strictEqual(reopenBackoffMs(2), 4000);
+    assert.strictEqual(reopenBackoffMs(3), 8000);
+    assert.strictEqual(reopenBackoffMs(10), 30000, 'backoff capped');
+    assert.ok(MAX_REOPEN_FAILS >= 3 && MAX_REOPEN_FAILS <= 8, 'retry cap sane');
+    // VBR segment EOF: error seconds before the byte estimate is buffering
+    assert.strictEqual(segmentErrorAction(13, 16), 'segment', 'early EOF is segment end');
+    assert.strictEqual(segmentErrorAction(8, 16), 'segment', 'EOF at tolerance edge');
+    assert.strictEqual(segmentErrorAction(5, 16), 'error', 'mid-segment error advances');
+    assert.strictEqual(segmentErrorAction(100, 0), 'error', 'no segment: real error');
+    // reopen seek: BMW clock wins, never clamped to the byte estimate
+    assert.strictEqual(reopenSeekPos(19.5, 16, 16, 240), 19.5, 'clock past estimate kept');
+    assert.strictEqual(reopenSeekPos(null, 15.8, 16, 240), 15.8, 'wall fallback');
+    assert.strictEqual(reopenSeekPos(999, 16, 16, 240), 239.5, 'clamped to duration');
+    assert.strictEqual(reopenSeekPos(0, 0, 16, 240), 0);
+    // snapshot: STREAMINFO-only, total samples + MD5 zeroed, audio intact
+    const snapDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lossless-snap-'));
+    const partFile = path.join(snapDir, 'x.flac.part');
+    const snapFile = path.join(snapDir, 'x.stream.flac');
+    const snapAudio = Buffer.alloc(300000, 0x62);
+    const siBody = Buffer.alloc(34, 0x77);
+    fs.writeFileSync(partFile, Buffer.concat([Buffer.from('fLaC'),
+        Buffer.from([0x80, 0, 0, 34]), siBody, snapAudio]));
+    await makeSnapshot(partFile, snapFile, 200000, 'flac');
+    const snap = fs.readFileSync(snapFile);
+    assert.strictEqual(snap.length, 42 + (200000 - 42), 'snapshot exact prefix size');
+    assert.strictEqual(snap[4], 0x80, 'STREAMINFO last block');
+    assert.strictEqual(snap[8 + 13] & 0x0f, 0, 'total samples high nibble zeroed');
+    assert.ok(snap.slice(8 + 14, 8 + 34).every(b => b === 0), 'samples+MD5 zeroed');
+    assert.ok(snap.slice(42).equals(snapAudio.slice(0, 200000 - 42)), 'audio frames untouched');
+    let shortFailed = false;
+    try { await makeSnapshot(partFile, snapFile, 400000, 'flac'); }
+    catch (_) { shortFailed = true; }
+    assert.ok(shortFailed, 'short snapshot fails loudly');
+    fs.readdirSync(snapDir).forEach(x => fs.unlinkSync(path.join(snapDir, x)));
+    fs.rmdirSync(snapDir);
+    // watch: player error near segment end notifies buffering, never ends
+    // the song; a mid-segment error still advances via onEnded
+    async function watchCase(position, segmentEnd) {
+        const fake = fakeSignals(() => position * 1000, 'PLAYER_STATE_PLAY');
+        const p = new Player(fake.signals, console, fastOpts);
+        let seg = 0, ended = 0;
+        p.current = { file: 'x', tmpFile: null, tmpDir: null,
+            startedAt: Date.now() - position * 1000, pausedAt: 0, pausedTotal: 0,
+            durationSec: 240, seekSec: 0, segmentEndSec: segmentEnd,
+            onSegmentEnded: () => { seg++; }, segmentNotified: false };
+        p.onEnded = () => { ended++; };
+        p.playerError = { EntError: 'EOF' };
+        p.watch();
+        await new Promise(r => setTimeout(r, 1300));
+        clearInterval(p.watchTimer);
+        return { seg, ended };
+    }
+    const earlyEof = await watchCase(12, 16);
+    assert.strictEqual(earlyEof.seg, 1, 'early VBR EOF goes to buffering');
+    assert.strictEqual(earlyEof.ended, 0, 'early VBR EOF does not skip the song');
+    const midErr = await watchCase(4, 16);
+    assert.strictEqual(midErr.seg, 0, 'mid-segment error is not buffering');
+    assert.strictEqual(midErr.ended, 1, 'mid-segment error advances');
 
     fs.readdirSync(dlDir).forEach(f => fs.unlinkSync(path.join(dlDir, f)));
     fs.rmdirSync(dlDir);
