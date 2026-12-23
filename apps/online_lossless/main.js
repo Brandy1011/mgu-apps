@@ -736,15 +736,16 @@ mgu.run({
         }, 1000);
         let pendingTag = null; // cached song to retag once idle, not at start
         let prefetching = false, prefetchWanted = false;
-        // While a song plays, fetch the next two queue entries in the
+        // While a song plays, fetch only the next queue entry in the
         // background (Spotify entries resolved too), so skipping ahead
-        // starts from cache instead of a fresh ~30MB wait. Sequential on
-        // purpose: parallel prefetches would fight over the hotspot.
+        // starts from cache instead of a fresh ~30MB wait. One track
+        // only (user choice 2026-12-23): prefetching two cost ~60MB of
+        // hotspot data and was wasted on a skip.
         async function prefetchNext() {
             if (prefetching) { prefetchWanted = true; return; }
             prefetching = true;
             try {
-                for (let ahead = 1; ahead <= 2; ahead++) {
+                for (let ahead = 1; ahead <= 1; ahead++) {
                     // Yield disk/network while a tapped song is starting:
                     // prefetch IO competing with the player start is a
                     // still-clock failure. In-flight downloads cannot be
