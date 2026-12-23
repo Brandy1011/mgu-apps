@@ -566,8 +566,9 @@ class Sources {
      */
     async _downloadUrl(link, part, headers, source, onProgress, opts, controller, duration, lossy) {
         opts = opts || {};
+        let threshold = 0;
         const progress = (got, total, contiguous) => {
-            if (onProgress) onProgress(source, got, total, contiguous);
+            if (onProgress) onProgress(source, got, total, contiguous, threshold);
         };
         const cancelled = () => controller && controller.cancelled;
         let total = 0;
@@ -583,32 +584,46 @@ class Sources {
             total = 0; // range refused/ignored: plain stream below
         }
         const kind = lossy ? 'lossy' : 'flac';
-        const threshold = thresholdBytes(kind, total, duration);
+        threshold = thresholdBytes(kind, total, duration);
         if (opts.streaming && total > threshold) {
-            // Sequential prefix, then parallel remainder into the same
-            // .part (snapshot copy is independent, see progressive.js).
-            const ws = fs.createWriteStream(part);
-            const done = new Promise((resolve, reject) => {
-                ws.on('finish', resolve); ws.on('error', reject);
-            });
-            done.catch(() => {});
-            let r;
+            // Parallel prefix chunks first (a single-thread prefix on a
+            // slow hotspot was the whole wait), then parallel remainder
+            // into the same .part (snapshot copy is independent, see
+            // progressive.js). Contiguous stays 0 until the prefix is
+            // whole: chunk bytes have holes and cannot snapshot.
             try {
-                r = await this.up.request(link, {
-                    headers: Object.assign({}, headers,
-                        { Range: 'bytes=0-' + (threshold - 1) }),
-                    streamTo: ws, timeoutMs: 120000, controller,
-                    maxBody: threshold + 1024,
-                    onProgress: n => progress(n, total, n) });
-                ws.end(); await done;
+                await this._downloadRanges(link, part, headers, total,
+                    got => progress(got, total, 0), controller, 0, threshold);
             } catch (e) {
-                try { ws.destroy(); } catch (_) {}
-                throw e;
+                if (cancelled() || (e && e.code === 'CANCELLED')) throw e;
+                // Parallel prefix failed (CDN chokes on concurrent
+                // ranges?): one sequential prefix attempt before giving
+                // up on this link.
+                this.log.warn('[lossless] parallel prefix failed, sequential retry: ' +
+                    (e.message || e));
+                const ws = fs.createWriteStream(part);
+                const done = new Promise((resolve, reject) => {
+                    ws.on('finish', resolve); ws.on('error', reject);
+                });
+                done.catch(() => {});
+                let r;
+                try {
+                    r = await this.up.request(link, {
+                        headers: Object.assign({}, headers,
+                            { Range: 'bytes=0-' + (threshold - 1) }),
+                        streamTo: ws, timeoutMs: 120000, controller,
+                        maxBody: threshold + 1024,
+                        onProgress: n => progress(n, total, 0) });
+                    ws.end(); await done;
+                } catch (e2) {
+                    try { ws.destroy(); } catch (_) {}
+                    throw e2;
+                }
+                if (r.status === 200 && r.bytes >= total) return; // Range ignored, whole file landed
+                if (r.status !== 206 || r.bytes !== threshold ||
+                    !rangeMatches(r.headers, 0, threshold - 1, total))
+                    throw new Error('前缀下载不完整 ' + r.bytes + '/' + threshold);
             }
-            if (r.status === 200 && r.bytes >= total) return; // Range ignored, whole file landed
-            if (r.status !== 206 || r.bytes !== threshold ||
-                !rangeMatches(r.headers, 0, threshold - 1, total))
-                throw new Error('前缀下载不完整 ' + r.bytes + '/' + threshold);
             const info = this._verifyHead(part, total, duration, lossy);
             if (!info) throw new Error(lossy ? '不是完整歌曲' : '不是真无损');
             progress(threshold, total, threshold);
@@ -670,10 +685,12 @@ class Sources {
             throw e;
         }
     }
-    async _downloadRanges(link, part, headers, total, progress, controller, startOffset) {
+    async _downloadRanges(link, part, headers, total, progress, controller, startOffset, endOffset) {
         const from = startOffset || 0;
-        const remaining = total - from;
-        const CHUNKS = Math.max(1, Math.min(4, Math.floor(remaining / (1024 * 1024)) || 1));
+        const to = endOffset && endOffset > from ? Math.min(endOffset, total) : total;
+        const remaining = to - from;
+        // 256KiB floor per chunk so a ~1MiB prefix still splits 4 ways.
+        const CHUNKS = Math.max(1, Math.min(4, Math.floor(remaining / (256 * 1024)) || 1));
         if (!from) fs.writeFileSync(part, '');
         const fd = fs.openSync(part, 'r+');
         try { fs.ftruncateSync(fd, total); } finally { fs.closeSync(fd); }
@@ -776,6 +793,18 @@ class Sources {
                 return [];
             }
         }));
+        // Two rounds when the prefix already fired: the snapshot may be
+        // sounding, so a remainder failure retries the FLAC download
+        // (onReady stays latched, playback is not restarted) instead of
+        // throwing straight into stop-prefix + lossy fallback.
+        for (let round = 0; round < 2; round++) {
+        if (round > 0) {
+            if (!readyFired) break;
+            this.log.warn('[lossless] download retry after prefix: ' + lastError);
+            if (opts.onDownloadRetry) {
+                try { opts.onDownloadRetry(lastError); } catch (_) {}
+            }
+        }
         for (let i = 0; i < tries.length; i++) {
             const c = tries[i];
             for (const link of linkSets[i]) {
@@ -800,6 +829,7 @@ class Sources {
                     if (controller && controller.cancelled) throw e;
                 }
             }
+        }
         }
         throw new Error(lastError);
     }

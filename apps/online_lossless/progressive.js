@@ -15,19 +15,46 @@ const { readFlacHead } = require('./cover');
 const MiB = 1024 * 1024;
 
 /**
- * Bytes to buffer before first play. FLAC: about 12 s of audio, clamped to
- * 2-4 MiB (a 30 MB / 4 min FLAC is ~125 KB/s, so 3 MiB is ~24 s: enough
- * for the parallel remainder to finish, far sooner than the whole file).
- * MP3 fallback: about 12 s, clamped to 384 KiB-1 MiB.
+ * Bytes to buffer before first play. FLAC: about 6 s of audio, clamped to
+ * 512 KiB-1 MiB. The old 2-4 MiB single-thread prefix took tens of
+ * seconds on a slow hotspot - indistinguishable from whole-file download
+ * on the car (0.1.116 verdict). 1 MiB is ~8 s of typical FLAC; the
+ * parallel remainder only has to outrun playback, and a shortfall shows
+ * as buffering, not silence-then-skip. MP3: ~6 s, 192-512 KiB.
  */
 function thresholdBytes(kind, total, durationSec) {
     const bps = total > 0 && durationSec > 0 ? total / durationSec : 0;
     if (kind === 'lossy') {
-        if (!bps) return 512 * 1024;
-        return Math.round(Math.min(MiB, Math.max(384 * 1024, bps * 12)));
+        if (!bps) return 256 * 1024;
+        return Math.round(Math.min(512 * 1024, Math.max(192 * 1024, bps * 6)));
     }
-    if (!bps) return 3 * MiB;
-    return Math.round(Math.min(4 * MiB, Math.max(2 * MiB, bps * 12)));
+    if (!bps) return MiB;
+    return Math.round(Math.min(MiB, Math.max(512 * 1024, bps * 6)));
+}
+
+/**
+ * Status-line text for a progressive session, or '' when the generic
+ * busy/download text should show. Waiting for the prefix must show the
+ * buffer filling (busy used to cover the percentage, so a slow prefix
+ * looked exactly like a whole-file download), and a sounding prefix
+ * must say so instead of a bare download percentage.
+ */
+function streamStatusText(stream, download) {
+    if (!stream || stream.complete || stream.userPaused ||
+        stream.prefixStarting) return '';
+    const kindText = stream.kind === 'lossy' ? '有损' : 'FLAC';
+    if (stream.playing) {
+        const pct = download && download.total ?
+            ' ' + Math.min(100, Math.floor(download.got * 100 / download.total)) + '%' : '';
+        return (stream.retrying ? '边下边播·重试下载中 ' : '边下边播 ') +
+            kindText + pct;
+    }
+    if (stream.prefixFailed) return ''; // busy carries the fallback reason
+    const threshold = stream.thresholdBytes || 0;
+    if (threshold > 0 && download)
+        return '缓冲中 ' + (Math.min(download.got, threshold) / MiB).toFixed(1) +
+            '/' + (threshold / MiB).toFixed(1) + ' MB';
+    return '';
 }
 
 /** Seconds of audio in `bytes`, from total/duration when known. */
@@ -135,4 +162,4 @@ function reopenSeekPos(clockSec, wallSec, segmentEndSec, durationSec) {
 
 module.exports = { thresholdBytes, bufferedSeconds, makeSnapshot,
     fallbackNeeded, MAX_REOPEN_FAILS, reopenBackoffMs,
-    segmentErrorAction, reopenSeekPos };
+    segmentErrorAction, reopenSeekPos, streamStatusText };

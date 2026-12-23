@@ -16,7 +16,7 @@ const coverLib = require('../apps/online_lossless/cover');
 const { Player, stripCopy } = require('../apps/online_lossless/player');
 const { thresholdBytes, bufferedSeconds, makeSnapshot, fallbackNeeded,
     MAX_REOPEN_FAILS, reopenBackoffMs, segmentErrorAction,
-    reopenSeekPos } = require('../apps/online_lossless/progressive');
+    reopenSeekPos, streamStatusText } = require('../apps/online_lossless/progressive');
 
 // FLAC head: 16bit/44.1kHz, 173 s
 function flacHead(bits, rate, seconds) {
@@ -294,11 +294,29 @@ function req(method, p, body) {
 
 
     // progressive: threshold / buffered-seconds estimates
-    assert.strictEqual(thresholdBytes('flac', 30 * 1024 * 1024, 240), 2 * 1024 * 1024,
-        'typical FLAC buffers the 2MiB floor');
-    assert.strictEqual(thresholdBytes('flac', 0, 0), 3 * 1024 * 1024, 'unknown size FLAC 3MiB');
-    assert.strictEqual(thresholdBytes('lossy', 0, 0), 512 * 1024, 'unknown size lossy 512KiB');
-    assert.ok(thresholdBytes('lossy', 10 * 1024 * 1024, 240) <= 1024 * 1024, 'lossy capped 1MiB');
+    assert.strictEqual(thresholdBytes('flac', 30 * 1024 * 1024, 240), 768 * 1024,
+        'typical FLAC buffers ~6s (768KiB), not the old 2MiB floor');
+    assert.strictEqual(thresholdBytes('flac', 0, 0), 1024 * 1024, 'unknown size FLAC 1MiB');
+    assert.ok(thresholdBytes('flac', 60 * 1024 * 1024, 240) <= 1024 * 1024,
+        'hi-res FLAC capped 1MiB');
+    assert.ok(thresholdBytes('flac', 8 * 1024 * 1024, 240) >= 512 * 1024,
+        'low-rate FLAC keeps 512KiB floor');
+    assert.strictEqual(thresholdBytes('lossy', 0, 0), 256 * 1024, 'unknown size lossy 256KiB');
+    assert.ok(thresholdBytes('lossy', 10 * 1024 * 1024, 240) <= 512 * 1024, 'lossy capped 512KiB');
+    // status line: buffer filling and sounding prefix are explicit
+    assert.strictEqual(streamStatusText(
+        { kind: 'flac', thresholdBytes: 1024 * 1024 },
+        { got: 512 * 1024, total: 30 * 1024 * 1024 }), '缓冲中 0.5/1.0 MB');
+    assert.strictEqual(streamStatusText(
+        { kind: 'flac', playing: true },
+        { got: 15 * 1024 * 1024, total: 30 * 1024 * 1024 }), '边下边播 FLAC 50%');
+    assert.strictEqual(streamStatusText(
+        { kind: 'flac', playing: true, retrying: true },
+        { got: 0, total: 30 * 1024 * 1024 }), '边下边播·重试下载中 FLAC 0%');
+    assert.strictEqual(streamStatusText(
+        { kind: 'flac', prefixFailed: true, thresholdBytes: 1024 * 1024 },
+        { got: 512 * 1024, total: 30 * 1024 * 1024 }), '',
+        'fallback reason (busy) shows instead of buffer text');
     assert.ok(Math.abs(bufferedSeconds(2 * 1024 * 1024, 30 * 1024 * 1024, 240, 'flac') - 16) < 0.1,
         '2MiB of 30MiB/240s is ~16s');
     // pause is not failure: no lossy fallback after a successful FLAC
@@ -368,6 +386,80 @@ function req(method, p, body) {
     const midErr = await watchCase(4, 16);
     assert.strictEqual(midErr.seg, 0, 'mid-segment error is not buffering');
     assert.strictEqual(midErr.ended, 1, 'mid-segment error advances');
+
+    // streaming: prefix itself downloads in parallel chunks and onReady
+    // fires at the ~1MiB threshold, long before the whole file
+    let streamActive = 0, streamMax = 0, readyBytes = 0, readyAtCalls = 0, streamCalls = 0;
+    const streamUp = { request: async (url, opts) => {
+        const m = /bytes=(\d+)-(\d+)/.exec((opts.headers || {}).Range || '');
+        if (!opts.streamTo)
+            return { status: 206, body: song.slice(0, 1),
+                headers: { 'content-range': 'bytes 0-0/' + song.length } };
+        streamCalls++; streamActive++;
+        streamMax = Math.max(streamMax, streamActive);
+        await new Promise(r => setTimeout(r, 20));
+        const slice = song.slice(Number(m[1]), Number(m[2]) + 1);
+        opts.streamTo.write(slice);
+        if (opts.onProgress) opts.onProgress(slice.length, slice.length);
+        streamActive--;
+        return { status: 206, body: null, bytes: slice.length,
+            headers: { 'content-range':
+                'bytes ' + m[1] + '-' + m[2] + '/' + song.length } };
+    } };
+    const streamSources = new Sources(streamUp, dlDir, console);
+    streamSources.byName['酷狗'] = { links: async () => ['https://cdn.example/x.flac'] };
+    const streamFile = path.join(dlDir, 'stream.flac');
+    await streamSources.download(cand, streamFile, null, false, {
+        streaming: true,
+        onReady: ready => { readyBytes = ready.bytes; readyAtCalls = streamCalls; },
+    });
+    assert.strictEqual(readyBytes, thresholdBytes('flac', song.length, 268),
+        'onReady at the lowered threshold');
+    assert.ok(readyBytes <= 1024 * 1024, 'prefix at most 1MiB');
+    assert.ok(readyAtCalls < streamCalls, 'ready before remainder finished');
+    assert.ok(streamMax > 1, 'prefix chunks in parallel');
+    assert.ok(fs.readFileSync(streamFile).equals(song), 'streamed file byte-identical');
+    // remainder failure behind a fired prefix: one retry round, onReady
+    // latched (playback not restarted), download still succeeds
+    let remainderFails = 8, retryNotified = 0, readyCount = 0; // 4 chunks x 2 attempts
+    const flakyUp = { request: async (url, opts) => {
+        const m = /bytes=(\d+)-(\d+)/.exec((opts.headers || {}).Range || '');
+        if (!opts.streamTo)
+            return { status: 206, body: song.slice(0, 1),
+                headers: { 'content-range': 'bytes 0-0/' + song.length } };
+        if (Number(m[1]) >= thresholdBytes('flac', song.length, 268) &&
+            remainderFails > 0) {
+            remainderFails--;
+            throw new Error('CDN 中断');
+        }
+        const slice = song.slice(Number(m[1]), Number(m[2]) + 1);
+        opts.streamTo.write(slice);
+        if (opts.onProgress) opts.onProgress(slice.length, slice.length);
+        return { status: 206, body: null, bytes: slice.length,
+            headers: { 'content-range':
+                'bytes ' + m[1] + '-' + m[2] + '/' + song.length } };
+    } };
+    const flakySources = new Sources(flakyUp, dlDir, console);
+    flakySources.byName['酷狗'] = { links: async () => ['https://cdn.example/x.flac'] };
+    const flakyFile = path.join(dlDir, 'flaky.flac');
+    await flakySources.download(cand, flakyFile, null, false, {
+        streaming: true,
+        onReady: () => { readyCount++; },
+        onDownloadRetry: () => { retryNotified++; },
+    });
+    assert.strictEqual(readyCount, 1, 'onReady latched across retry');
+    assert.strictEqual(retryNotified, 1, 'retry round notified once');
+    assert.ok(fs.readFileSync(flakyFile).equals(song), 'retry completes the FLAC');
+    // fastFail snapshot: one attempt only, no second 6s observe window
+    const dead = fakeSignals(() => 0, 'PLAYER_STATE_PAUSE');
+    const pFast = new Player(dead.signals, console, fastOpts);
+    let fastFailed = false;
+    try {
+        await pFast.play(taggedFile, 217,
+            { fastFail: true, observeMs: 200, kickAtMs: 50, segmentEndSec: 8 });
+    } catch (_) { fastFailed = true; }
+    assert.ok(fastFailed, 'dead snapshot rejected');
+    assert.strictEqual(dead.seen.playFiles.length, 1, 'fastFail is a single attempt');
 
     // Content-Range must match the requested interval, not just 206
     assert.deepStrictEqual(parseContentRange('bytes 10-19/100'),

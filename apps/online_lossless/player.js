@@ -203,13 +203,15 @@ class Player {
      * after which the clock stands still and the start is declared dead.
      * Returns { proof, elapsed, state, samples }.
      */
-    async observe(current, gen) {
+    async observe(current, gen, observeMs, kickAtMs) {
         const cur = current || this.current;
         const durationSec = cur && cur.durationSec > 0 ? cur.durationSec : 0;
         const endMs = durationSec > 0 ? durationSec * 1000 : Infinity;
+        const windowMs = observeMs || this.observeMs;
+        const kickMs = kickAtMs || this.kickAtMs;
         let last = null, elapsed = null, state = null, kicked = 0, advancing = false;
         const samples = [];
-        for (let t = 0; t < this.observeMs && !this.playerError; t += this.sampleMs) {
+        for (let t = 0; t < windowMs && !this.playerError; t += this.sampleMs) {
             if (gen !== undefined && gen !== this.playGen)
                 return { proof: false, superseded: true, elapsed, state, samples };
             await delay(this.sampleMs);
@@ -229,13 +231,13 @@ class Player {
             }
             elapsed = now;
             last = now;
-            if (t + this.sampleMs >= this.kickAtMs && kicked === 0) {
+            if (t + this.sampleMs >= kickMs && kicked === 0) {
                 kicked = 1;
                 state = await this.playerState();
                 if (!this.statePlaying(state) || this.statePaused(state))
                     await this.button('PLAY');
                 else kicked = 2; // already playing: never toggle it off
-            } else if (kicked === 1 && t + this.sampleMs >= this.kickAtMs * 2.5) {
+            } else if (kicked === 1 && t + this.sampleMs >= kickMs * 2.5) {
                 // First kick produced no clock: if it toggled a live start
                 // off, toggle back; if the player reports playing, leave it.
                 kicked = 2;
@@ -292,7 +294,13 @@ class Player {
         // moves, retry connect-first with a metadata-free copy, so embedded
         // cover/tags choking the BMW parser cannot kill a cached song.
         let lastWhy = '';
-        for (const attempt of [{ late: true, strip: false }, { late: false, strip: true }]) {
+        // fastFail (prefix snapshot): the snapshot is already
+        // STREAMINFO-only, so the stripped retry buys nothing, and two
+        // 6 s observe windows outlast the ~8 s segment itself. One
+        // attempt, short window; a moving clock is still the only proof.
+        const attempts = opts.fastFail ? [{ late: true, strip: false }] :
+            [{ late: true, strip: false }, { late: false, strip: true }];
+        for (const attempt of attempts) {
             if (stale()) throw new Error('已切歌');
             this.playerError = null;
             this.unstage();
@@ -346,7 +354,9 @@ class Player {
                     continue;
                 }
             }
-            const seen = await this.observe(this.current, gen);
+            const seen = await this.observe(this.current, gen,
+                opts.fastFail ? (opts.observeMs || 3000) : 0,
+                opts.fastFail ? (opts.kickAtMs || 1000) : 0);
             if (stale() || seen.superseded) throw new Error('已切歌');
             if (seen.proof) {
                 // Align progress/lyrics with the player's own clock, not

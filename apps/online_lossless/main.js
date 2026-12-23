@@ -19,7 +19,7 @@ const { Sources, matchKey, fits, createController,
     verifyFlacFile, verifyLossyFile } = require('./sources');
 const { saveIndexAtomic, evictToCap, loadCacheIndex } = require('./cache');
 const { bufferedSeconds, makeSnapshot, fallbackNeeded, MAX_REOPEN_FAILS,
-    reopenBackoffMs, reopenSeekPos } = require('./progressive');
+    reopenBackoffMs, reopenSeekPos, streamStatusText } = require('./progressive');
 const { fetchPlaylist } = require('./spotify');
 const { Player } = require('./player');
 const { Companion } = require('./companion');
@@ -54,7 +54,7 @@ mgu.run({
         const cacheDir = path.join(ctx.dataDir, 'cache');
         try { fs.mkdirSync(ctx.dataDir); } catch (_) {}
         try { fs.mkdirSync(cacheDir); } catch (_) {} // no {recursive} on car Node 8
-        // Prefix snapshots from a previous run are dead weight (2-4MiB
+        // Prefix snapshots from a previous run are dead weight (~1MiB
         // each, never indexed, never evicted): sweep them at startup.
         try {
             fs.readdirSync(cacheDir).forEach(f => {
@@ -255,10 +255,14 @@ mgu.run({
                 }
                 busy = '正在播放：' + cand.title;
                 nowKind = stream.kind; // badge matches the snapshot actually playing
-                await player.play(snap, duration, {
-                    segmentEndSec: stream.segmentEndSec,
-                    onSegmentEnded: () => segmentEnded(stream),
-                });
+                stream.prefixStarting = true;
+                try {
+                    await player.play(snap, duration, {
+                        segmentEndSec: stream.segmentEndSec,
+                        onSegmentEnded: () => segmentEnded(stream),
+                        fastFail: true,
+                    });
+                } finally { stream.prefixStarting = false; }
                 if (stream.token !== playToken) {
                     try { fs.unlinkSync(snap); } catch (_) {}
                     return;
@@ -281,7 +285,9 @@ mgu.run({
                 stream.prefixFailed = true;
                 log.warn('[lossless] prefix start: ' + (e.message || e));
                 if (stream.token === playToken && !stream.complete)
-                    busy = (stream.kind === 'lossy' ? '正在下载有损：' : '正在下载无损：') + cand.title;
+                    // Never silent: say why it fell back to whole-file.
+                    busy = (/没出声|拒绝|报错/.test(String(e.message || e)) ?
+                        '快照被拒，整首下载中：' : '边下边播失败，整首下载中：') + cand.title;
             }
         }
         function segmentEnded(stream) {
@@ -320,6 +326,7 @@ mgu.run({
                     seekSec: pos,
                     segmentEndSec: complete ? 0 : segmentEndSec,
                     onSegmentEnded: complete ? null : () => segmentEnded(stream),
+                    fastFail: !complete,
                 });
                 if (stream.token !== playToken) return;
                 stream.buffering = false;
@@ -464,6 +471,7 @@ mgu.run({
                         pauseWanted: false, lastReopenAt: 0,
                         userPaused: pauseIntent, readyInfo: null, pausedPosSec: 0,
                         resumePosSec: 0, reopenFails: 0, nextReopenAt: 0,
+                        thresholdBytes: 0, prefixStarting: false, retrying: false,
                         reopenGivenUp: false,
                     };
                     activeStream = stream;
@@ -472,8 +480,9 @@ mgu.run({
                     let info;
                     try {
                         info = await sources.download(cand, file,
-                            (source, got, total, contiguous) => {
+                            (source, got, total, contiguous, threshold) => {
                                 stream.source = source;
+                                if (threshold) stream.thresholdBytes = threshold;
                                 stream.bufferedBytes = Math.max(stream.bufferedBytes, got || 0);
                                 stream.contiguousBytes = Math.max(stream.contiguousBytes, contiguous || 0);
                                 if (total) stream.total = total;
@@ -484,6 +493,13 @@ mgu.run({
                                 onReady: ready => {
                                     stream.ready = true;
                                     stream.prefixPromise = startPrefix(stream, ready);
+                                },
+                                onDownloadRetry: () => {
+                                    // Remainder failed behind a sounding
+                                    // prefix: retrying, not stopping it.
+                                    stream.retrying = true;
+                                    stream.bufferedBytes = 0;
+                                    if (download) download.got = 0;
                                 },
                             });
                     } catch (e) {
@@ -1221,7 +1237,8 @@ mgu.run({
             const cv = ctx.canvas(W, H).clear(BG);
             try {
                 const now = currentIdx >= 0 ? queue[currentIdx] : null;
-                const badge = busy || (download ? '下载 ' + download.source + ' ' +
+                const badge = streamStatusText(activeStream, download) ||
+                    busy || (download ? '下载 ' + download.source + ' ' +
                     (download.total ? Math.floor(download.got * 100 / download.total) + '%' : mb(download.got)) : '');
                 const status = badge || (notice && Date.now() < noticeUntil ? notice :
                     now ? (player.playing ? '播放中' : player.paused ? '已暂停' : lastError) : lastError);
