@@ -44,6 +44,21 @@ function publicIpv4(ip) {
 }
 function fail(code, message) { const e = new Error(message); e.code = code; return e; }
 
+/** Cancellation handle for one download: cancel() aborts in-flight requests. */
+function createController() {
+    const controller = { cancelled: false, aborters: [] };
+    controller.cancel = () => {
+        if (controller.cancelled) return;
+        controller.cancelled = true;
+        controller.aborters.slice().forEach(fn => { try { fn(); } catch (_) {} });
+        controller.aborters.length = 0;
+    };
+    return controller;
+}
+function throwIfCancelled(controller) {
+    if (controller && controller.cancelled) throw fail('CANCELLED', '已取消');
+}
+
 class Uplink {
     constructor(dataDir, log, options) {
         options = options || {};
@@ -95,6 +110,7 @@ class Uplink {
      */
     async request(url, opts, redirects) {
         opts = opts || {};
+        throwIfCancelled(opts.controller);
         redirects = redirects || 0;
         let u;
         u = urlLib.parse(String(url || '')); // global URL is Node 10+, car is Node 8
@@ -106,6 +122,7 @@ class Uplink {
         const lease = this.ownLease();
         if (!lease) throw fail('NO_UPLINK', this.status());
         const address = await this._address(host, lease);
+        throwIfCancelled(opts.controller);
         const headers = Object.assign({ 'User-Agent': UA, Accept: '*/*' }, opts.headers || {},
             { Host: host, Connection: 'close' });
         const body = opts.body === undefined || opts.body === null ? null :
@@ -115,7 +132,16 @@ class Uplink {
         const result = await new Promise((resolve, reject) => {
             let settled = false, size = 0;
             const chunks = [];
-            const finish = (error, value) => { if (!settled) { settled = true; error ? reject(error) : resolve(value); } };
+            let aborter = null;
+            const finish = (error, value) => {
+                if (settled) return;
+                settled = true;
+                if (aborter && opts.controller) {
+                    const i = opts.controller.aborters.indexOf(aborter);
+                    if (i >= 0) opts.controller.aborters.splice(i, 1);
+                }
+                error ? reject(error) : resolve(value);
+            };
             const req = lib.request({ host: address, port, servername: host, agent: false,
                 method: opts.method || 'GET', path: (u.pathname || '/') + (u.search || ''), headers,
                 rejectUnauthorized: true }, res => {
@@ -138,6 +164,11 @@ class Uplink {
                 });
                 res.on('error', e => finish(e));
             });
+            if (opts.controller) {
+                aborter = () => { try { req.destroy(); } catch (_) {} finish(fail('CANCELLED', '已取消')); };
+                opts.controller.aborters.push(aborter);
+                if (opts.controller.cancelled) aborter();
+            }
             req.setTimeout(opts.timeoutMs || 25000, () => { req.destroy(); finish(fail('TIMEOUT', '请求超时')); });
             req.on('error', e => { this.cache.delete(host); finish(e); });
             if (body) req.write(body);
@@ -160,4 +191,4 @@ class Uplink {
     }
 }
 
-module.exports = { Uplink, publicIpv4, validDns, UA };
+module.exports = { Uplink, publicIpv4, validDns, UA, createController };

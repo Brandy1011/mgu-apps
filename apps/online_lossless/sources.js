@@ -10,6 +10,8 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const { createController } = require('./uplink');
+const { thresholdBytes } = require('./progressive');
 
 const esc = s => encodeURIComponent(String(s)).replace(/[!''()*]/g,
     c => '%' + c.charCodeAt(0).toString(16).toUpperCase());
@@ -381,42 +383,133 @@ class Sources {
         }));
         return out.slice(0, 40);
     }
+    _verifyHead(part, total, duration, lossy) {
+        let fd;
+        try {
+            const st = fs.statSync(part);
+            fd = fs.openSync(part, 'r');
+            const head = Buffer.alloc(64);
+            const n = fs.readSync(fd, head, 0, 64, 0);
+            if (lossy) {
+                // Prefix alone fails the whole-song bitrate window; judge
+                // the magic against the expected full size.
+                const expected = total > 0 ? total :
+                    (duration > 0 ? duration * 16000 : st.size);
+                return verifyLossyHead(head.slice(0, n), expected, duration);
+            }
+            return verifyFlacHead(head.slice(0, n), total > 0 ? total : st.size, duration);
+        } catch (_) { return null; }
+        finally { if (fd !== undefined) try { fs.closeSync(fd); } catch (_) {} }
+    }
     /**
-     * Download one URL to part. FLACs are ~30MB over a phone hotspot and a
-     * single connection is often per-connection throttled by the CDN, so
-     * when the server honours Range the file is fetched in 4 parallel
-     * chunks into one file; any doubt falls back to the plain stream.
+     * Download one URL to part.
+     * Foreground (opts.streaming): sequential prefix first, verify the
+     * head, fire opts.onReady({partFile,bytes,total,info,contiguous})
+     * once the buffer threshold is on disk, then fetch the remainder in
+     * parallel Range chunks (contiguous stays at the prefix until the
+     * file completes). Without Range support the whole file streams
+     * sequentially and onReady fires from progress (contiguous = got).
+     * Background/prefetch keeps the old 4-way parallel behaviour.
+     * onProgress(source, got, total, contiguousBytes).
      */
-    async _downloadUrl(link, part, headers, source, onProgress) {
-        const progress = (got, total) => { if (onProgress) onProgress(source, got, total); };
+    async _downloadUrl(link, part, headers, source, onProgress, opts, controller, duration, lossy) {
+        opts = opts || {};
+        const progress = (got, total, contiguous) => {
+            if (onProgress) onProgress(source, got, total, contiguous);
+        };
+        const cancelled = () => controller && controller.cancelled;
         let total = 0;
         try {
             const probe = await this.up.request(link, {
                 headers: Object.assign({}, headers, { Range: 'bytes=0-0' }),
-                timeoutMs: 15000, maxBody: 64 * 1024 });
+                timeoutMs: 15000, maxBody: 64 * 1024, controller });
             const m = /bytes\s+0-0\/(\d+)/.exec(
                 String((probe.headers || {})['content-range'] || ''));
             if (probe.status === 206 && m) total = Number(m[1]);
-        } catch (_) { total = 0; } // range refused/ignored: plain stream below
-        if (total >= 4 * 1024 * 1024) {
+        } catch (e) {
+            if (cancelled() || (e && e.code === 'CANCELLED')) throw e;
+            total = 0; // range refused/ignored: plain stream below
+        }
+        const kind = lossy ? 'lossy' : 'flac';
+        const threshold = thresholdBytes(kind, total, duration);
+        if (opts.streaming && total > threshold) {
+            // Sequential prefix, then parallel remainder into the same
+            // .part (snapshot copy is independent, see progressive.js).
+            const ws = fs.createWriteStream(part);
+            const done = new Promise((resolve, reject) => {
+                ws.on('finish', resolve); ws.on('error', reject);
+            });
+            done.catch(() => {});
+            let r;
             try {
-                await this._downloadRanges(link, part, headers, total, progress);
+                r = await this.up.request(link, {
+                    headers: Object.assign({}, headers,
+                        { Range: 'bytes=0-' + (threshold - 1) }),
+                    streamTo: ws, timeoutMs: 120000, controller,
+                    maxBody: threshold + 1024,
+                    onProgress: n => progress(n, total, n) });
+                ws.end(); await done;
+            } catch (e) {
+                try { ws.destroy(); } catch (_) {}
+                throw e;
+            }
+            if (r.status === 200 && r.bytes >= total) return; // Range ignored, whole file landed
+            if (r.status !== 206 || r.bytes !== threshold)
+                throw new Error('前缀下载不完整 ' + r.bytes + '/' + threshold);
+            const info = this._verifyHead(part, total, duration, lossy);
+            if (!info) throw new Error(lossy ? '不是完整歌曲' : '不是真无损');
+            progress(threshold, total, threshold);
+            if (opts.onReady) {
+                try {
+                    opts.onReady({ partFile: part, bytes: threshold, total, source,
+                        info, contiguous: threshold, mode: 'range' });
+                } catch (e) { this.log.warn('[lossless] onReady: ' + (e.message || e)); }
+            }
+            await this._downloadRanges(link, part, headers, total,
+                (got, t) => progress(got, t, threshold), controller, threshold);
+            return;
+        }
+        if (!opts.streaming && total >= 4 * 1024 * 1024) {
+            try {
+                await this._downloadRanges(link, part, headers, total,
+                    (got, t) => progress(got, t, 0), controller, 0);
                 return;
             } catch (e) {
+                if (cancelled() || (e && e.code === 'CANCELLED')) throw e;
                 this.log.warn('[lossless] ranged download failed, plain retry: ' +
                     (e.message || e));
                 try { fs.unlinkSync(part); } catch (_) {}
             }
         }
+        // Sequential stream (also the streaming path when Range/total is
+        // unavailable): prefix is contiguous, ready fires mid-download.
         const ws = fs.createWriteStream(part);
         const done = new Promise((resolve, reject) => {
             ws.on('finish', resolve); ws.on('error', reject);
         });
         done.catch(() => {});
+        let ready = false;
         try {
             const r = await this.up.request(link, { headers, streamTo: ws,
-                timeoutMs: 180000, maxBody: 300 * 1024 * 1024,
-                onProgress: progress });
+                timeoutMs: 180000, maxBody: 300 * 1024 * 1024, controller,
+                onProgress: (got, t) => {
+                    const tot = t || total;
+                    progress(got, tot, got);
+                    if (opts.streaming && !ready && opts.onReady &&
+                        got >= threshold && (!tot || tot > threshold)) {
+                        const info = this._verifyHead(part, tot, duration, lossy);
+                        if (info) {
+                            ready = true;
+                            try {
+                                opts.onReady({ partFile: part, bytes: got, source,
+                                    total: tot, info, contiguous: got,
+                                    mode: 'sequential' });
+                            } catch (e) {
+                                this.log.warn('[lossless] onReady: ' + (e.message || e));
+                            }
+                        }
+                    }
+                } });
             ws.end(); await done;
             if (r.status < 200 || r.status >= 300) throw new Error('HTTP ' + r.status);
         } catch (e) {
@@ -424,18 +517,23 @@ class Sources {
             throw e;
         }
     }
-    async _downloadRanges(link, part, headers, total, progress) {
-        const CHUNKS = 4;
-        fs.writeFileSync(part, '');
+    async _downloadRanges(link, part, headers, total, progress, controller, startOffset) {
+        const from = startOffset || 0;
+        const remaining = total - from;
+        const CHUNKS = Math.max(1, Math.min(4, Math.floor(remaining / (1024 * 1024)) || 1));
+        if (!from) fs.writeFileSync(part, '');
         const fd = fs.openSync(part, 'r+');
         try { fs.ftruncateSync(fd, total); } finally { fs.closeSync(fd); }
         const got = new Array(CHUNKS).fill(0);
-        const report = () => progress(got.reduce((a, b) => a + b, 0), total);
+        const report = () => progress(from + got.reduce((a, b) => a + b, 0), total);
         const chunk = async i => {
-            const start = Math.floor(total * i / CHUNKS);
-            const end = Math.floor(total * (i + 1) / CHUNKS) - 1;
+            const start = from + Math.floor(remaining * i / CHUNKS);
+            const end = from + Math.floor(remaining * (i + 1) / CHUNKS) - 1;
             let lastError = null;
             for (let attempt = 0; attempt < 2; attempt++) {
+                if (controller && controller.cancelled) {
+                    const e = new Error('已取消'); e.code = 'CANCELLED'; throw e;
+                }
                 got[i] = 0;
                 const ws = fs.createWriteStream(part, { flags: 'r+', start });
                 const done = new Promise((resolve, reject) => {
@@ -446,7 +544,7 @@ class Sources {
                     const r = await this.up.request(link, {
                         headers: Object.assign({}, headers,
                             { Range: 'bytes=' + start + '-' + end }),
-                        streamTo: ws, timeoutMs: 120000,
+                        streamTo: ws, timeoutMs: 120000, controller,
                         maxBody: (end - start + 1) + 1024,
                         onProgress: n => { got[i] = n; report(); } });
                     ws.end(); await done;
@@ -458,34 +556,61 @@ class Sources {
                 } catch (e) {
                     lastError = e;
                     try { ws.destroy(); } catch (_) {}
+                    if (controller && controller.cancelled) throw e;
                 }
             }
             throw lastError || new Error('分片下载失败');
         };
-        await Promise.all([0, 1, 2, 3].map(chunk));
+        const indexes = [];
+        for (let i = 0; i < CHUNKS; i++) indexes.push(i);
+        await Promise.all(indexes.map(chunk));
         if (fs.statSync(part).size !== total) throw new Error('下载不完整');
     }
+    /** Cancel the in-flight download to destFile, if any. */
+    cancel(destFile) {
+        const job = this.inflight[destFile];
+        if (job && job.controller) job.controller.cancel();
+    }
     /**
-     * Download a candidate to destFile, trying its own source first, then the
-     * same song from the other sources. Only bytes passing verifyFlac count.
-     * Link resolution for every source runs in parallel up front, so a slow
-     * source no longer serialises ahead of the download itself.
-     * onProgress(sourceName, got, total). Resolves { source, bits, rate, bytes }.
+     * Download a candidate to destFile, trying its own source first, then
+     * the same song from the other sources. Only bytes passing the full
+     * verify count for the cache; streaming onReady is only a head check.
+     * opts: { streaming, background, controller, onReady }.
+     * A foreground streaming request preempts a background download of
+     * the same file (cancel + restart as streaming) instead of joining
+     * a parallel download it cannot play from.
      */
-    async download(cand, destFile, onProgress, lossy) {
-        // Single-flight per destination: skipping to the song being
-        // prefetched must join that download, not start a second writer
-        // on the same .part file.
-        if (this.inflight[destFile]) return this.inflight[destFile];
-        const job = this._download(cand, destFile, onProgress, lossy);
+    async download(cand, destFile, onProgress, lossy, opts) {
+        opts = opts || {};
+        while (this.inflight[destFile]) {
+            const existing = this.inflight[destFile];
+            if (opts.streaming && !existing.streaming) {
+                existing.controller.cancel();
+                try { await existing.promise; } catch (_) {}
+                continue;
+            }
+            return existing.promise;
+        }
+        const controller = opts.controller || createController();
+        const job = { controller, streaming: !!opts.streaming, promise: null };
+        job.promise = this._download(cand, destFile, onProgress, lossy, opts, controller);
         this.inflight[destFile] = job;
-        try { return await job; }
+        try { return await job.promise; }
         finally { if (this.inflight[destFile] === job) delete this.inflight[destFile]; }
     }
-    async _download(cand, destFile, onProgress, lossy) {
+    async _download(cand, destFile, onProgress, lossy, opts, controller) {
+        opts = opts || {};
         const tries = [cand].concat((cand && cand.also) || []).filter(Boolean);
         if (!tries.length) throw new Error(lossy ? '没有有损音源' : '没有无损');
         let lastError = lossy ? '没有有损音源' : '没有无损';
+        let readyFired = false;
+        const innerOpts = Object.assign({}, opts, {
+            onReady: opts.onReady ? ready => {
+                if (readyFired) return; // a later link must not restart playback
+                readyFired = true;
+                opts.onReady(ready);
+            } : null,
+        });
         const linkSets = await Promise.all(tries.map(async c => {
             try {
                 return lossy ? await this.byName[c.source].linksLossy(c)
@@ -498,11 +623,15 @@ class Sources {
         for (let i = 0; i < tries.length; i++) {
             const c = tries[i];
             for (const link of linkSets[i]) {
+                if (controller && controller.cancelled) {
+                    const e = new Error('已取消'); e.code = 'CANCELLED'; throw e;
+                }
                 const part = destFile + '.part';
                 try {
                     const headers = c.source === '咪咕' ? MIGU_HEADERS : {};
-                    await this._downloadUrl(link, part, headers, c.source, onProgress);
                     const dur = c.duration || (cand && cand.duration) || 0;
+                    await this._downloadUrl(link, part, headers, c.source,
+                        onProgress, innerOpts, controller, dur, lossy);
                     const info = lossy ? verifyLossyFile(part, dur) : verifyFlacFile(part, dur);
                     if (!info) throw new Error(lossy ? '不是完整歌曲' : '不是真无损');
                     fs.renameSync(part, destFile);
@@ -512,6 +641,7 @@ class Sources {
                 } catch (e) {
                     lastError = c.source + '：' + (e.message || e);
                     try { fs.unlinkSync(part); } catch (_) {}
+                    if (controller && controller.cancelled) throw e;
                 }
             }
         }
@@ -520,4 +650,4 @@ class Sources {
 }
 
 module.exports = { Sources, verifyFlacHead, verifyFlacFile, verifyLossyHead, verifyLossyFile,
-    fits, matchKey, MIGU_HEADERS };
+    fits, matchKey, MIGU_HEADERS, createController };

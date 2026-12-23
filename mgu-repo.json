@@ -275,7 +275,7 @@
       "id": "cluster_lyrics",
       "kind": "app",
       "title": "仪表歌词",
-      "version": "0.1.601",
+      "version": "0.1.602",
       "path": "apps/cluster_lyrics",
       "icon": "icon.png",
       "mguHmi": [
@@ -463,7 +463,7 @@
       "id": "online_lossless",
       "kind": "app",
       "title": "无损音乐",
-      "version": "0.1.112",
+      "version": "0.1.113",
       "path": "apps/online_lossless",
       "icon": "icon.png",
       "mguHmi": [

@@ -15,7 +15,8 @@ const { setImage } = require('./kit/record');
 const font = require('./font');
 const qrcode = require('./qr_vendor');
 const { Uplink } = require('./uplink');
-const { Sources, matchKey, fits } = require('./sources');
+const { Sources, matchKey, fits, createController } = require('./sources');
+const { bufferedSeconds, makeSnapshot } = require('./progressive');
 const { fetchPlaylist } = require('./spotify');
 const { Player } = require('./player');
 const { Companion } = require('./companion');
@@ -56,6 +57,9 @@ mgu.run({
         let results = [], queue = [], currentIdx = -1;
         let notice = '', noticeUntil = 0, busy = '';
         let download = null;          // { title, source, got, total }
+        let activeStream = null;      // progressive download/playback session
+        let prefetchController = null;
+        let sharedFloorMs = 0;        // nowplaying progress never goes backwards
         let fallback = null;          // Spotify track with no lossless: phone deep-link
         let nowKind = 'flac';         // what is actually playing: flac | lossy
         let lastError = '';           // stays on screen until a play succeeds
@@ -156,9 +160,164 @@ mgu.run({
             return idx;
         }
         let playToken = 0;
+
+        /* ---------- progressive (buffer-then-play) session ----------
+         * Uncached song: sequential prefix -> snapshot -> BMW player,
+         * download continues behind it, completed file is reopened with
+         * a seek to the current position before the snapshot runs out.
+         * Prefix start failure falls back to whole-file play (old path). */
+        async function startPrefix(stream, ready) {
+            const cand = stream.cand;
+            try {
+                if (stream.token !== playToken || stream.controller.cancelled) return;
+                stream.mode = ready.mode;
+                stream.total = ready.total || stream.total;
+                stream.contiguousBytes = Math.max(stream.contiguousBytes, ready.contiguous || ready.bytes);
+                const duration = cand.duration || (ready.info && ready.info.seconds) || 0;
+                stream.segmentEndSec = bufferedSeconds(ready.bytes, stream.total, duration, stream.kind);
+                stream.snapshotBytes = ready.bytes;
+                const snap = path.join(cacheDir, '.stream-' +
+                    crypto.createHash('md5').update(cacheKey(cand) + '|' + stream.kind + '|' + ready.bytes).digest('hex') +
+                    (stream.kind === 'lossy' ? '.mp3' : '.flac'));
+                stream.snapshotFile = snap;
+                // Wait for the prefix to actually reach disk (sequential
+                // mode reports network bytes ahead of the file flush).
+                for (let i = 0; i < 30; i++) {
+                    let size = 0;
+                    try { size = fs.statSync(ready.partFile).size; } catch (_) {}
+                    if (size >= ready.bytes) break;
+                    if (stream.token !== playToken || stream.controller.cancelled) return;
+                    await new Promise(r => setTimeout(r, 100));
+                }
+                await makeSnapshot(ready.partFile, snap, ready.bytes, stream.kind);
+                if (stream.token !== playToken || stream.controller.cancelled) {
+                    try { fs.unlinkSync(snap); } catch (_) {}
+                    return;
+                }
+                busy = '正在播放：' + cand.title;
+                nowKind = stream.kind; // badge matches the snapshot actually playing
+                await player.play(snap, duration, {
+                    segmentEndSec: stream.segmentEndSec,
+                    onSegmentEnded: () => segmentEnded(stream),
+                });
+                if (stream.token !== playToken) return;
+                stream.playing = true;
+                stream.buffering = false;
+                busy = '';
+                say('边下边播 ' + (ready.source || stream.source || '') +
+                    (stream.kind === 'lossy' ? ' 有损' : ' FLAC'));
+                // Player staged its own copy/hardlink; snapshot path can go.
+                try { fs.unlinkSync(snap); } catch (_) {}
+                updateButtons();
+            } catch (e) {
+                stream.prefixFailed = true;
+                log.warn('[lossless] prefix start: ' + (e.message || e));
+                if (stream.token === playToken && !stream.complete)
+                    busy = (stream.kind === 'lossy' ? '正在下载有损：' : '正在下载无损：') + cand.title;
+            }
+        }
+        function segmentEnded(stream) {
+            if (stream.token !== playToken || stream.reopened) return;
+            stream.buffering = true;
+            busy = '缓冲中：' + stream.cand.title;
+            say('缓冲中…');
+            updateButtons();
+        }
+        async function reopenStream(stream, file, segmentEndSec, complete) {
+            if (stream.reopening || stream.token !== playToken) return;
+            stream.reopening = true;
+            stream.lastReopenAt = Date.now();
+            try {
+                // Prefer the BMW player's own clock; wall position is
+                // only the fallback (buffering can reset the clock).
+                let pos = player.positionSec();
+                const elapsed = await player.playerTime().catch(() => null);
+                if (elapsed !== null && elapsed > 1000) pos = elapsed / 1000;
+                pos = Math.max(0, Math.min(pos,
+                    stream.segmentEndSec > 0 ? stream.segmentEndSec - 0.2 : pos));
+                const duration = stream.cand.duration ||
+                    (stream.hit && stream.hit.duration) || 0;
+                await player.play(file, duration, {
+                    seekSec: pos,
+                    segmentEndSec: complete ? 0 : segmentEndSec,
+                    onSegmentEnded: complete ? null : () => segmentEnded(stream),
+                });
+                if (stream.token !== playToken) return;
+                stream.buffering = false;
+                busy = '';
+                if (complete) {
+                    stream.reopened = true;
+                    stream.playing = false;
+                    if (activeStream === stream) activeStream = null;
+                    download = null;
+                    say('已下载 ' + (stream.info ? stream.info.source : '') +
+                        (stream.kind === 'lossy' ? ' 有损' : ' FLAC 无损'));
+                } else {
+                    stream.segmentEndSec = segmentEndSec;
+                }
+                if (stream.pauseWanted) {
+                    stream.pauseWanted = false;
+                    await player.pause();
+                }
+                updateButtons();
+            } catch (e) {
+                log.warn('[lossless] reopen: ' + (e.message || e));
+                if (stream.token === playToken && complete && stream.buffering)
+                    busy = '缓冲中：' + stream.cand.title;
+            } finally {
+                stream.reopening = false;
+            }
+        }
+        async function maybeBufferReopen(stream) {
+            // Only a sequential download has a usable longer prefix;
+            // parallel remainder bytes have holes and cannot snapshot.
+            if (stream.mode !== 'sequential' || stream.reopening) return;
+            const duration = stream.cand.duration || 0;
+            const haveSec = bufferedSeconds(stream.contiguousBytes, stream.total, duration, stream.kind);
+            if (stream.contiguousBytes < stream.snapshotBytes + 512 * 1024 ||
+                haveSec < stream.segmentEndSec + 6) {
+                if (!stream.buffering) segmentEnded(stream);
+                return;
+            }
+            const bytes = stream.contiguousBytes;
+            const snap = path.join(cacheDir, '.stream-' +
+                crypto.createHash('md5').update(cacheKey(stream.cand) + '|' + stream.kind + '|' + bytes).digest('hex') +
+                (stream.kind === 'lossy' ? '.mp3' : '.flac'));
+            try {
+                await makeSnapshot(stream.file + '.part', snap, bytes, stream.kind);
+            } catch (e) {
+                log.warn('[lossless] buffer snapshot: ' + (e.message || e));
+                return;
+            }
+            if (stream.token !== playToken || player.paused) {
+                try { fs.unlinkSync(snap); } catch (_) {}
+                return;
+            }
+            stream.snapshotBytes = bytes;
+            await reopenStream(stream, snap, haveSec, false);
+            try { fs.unlinkSync(snap); } catch (_) {}
+        }
+        setInterval(() => {
+            const stream = activeStream;
+            if (!stream || stream.token !== playToken || !stream.playing ||
+                stream.reopening || player.paused || stream.pauseWanted) return;
+            if (Date.now() - (stream.lastReopenAt || 0) < 2000) return;
+            const pos = player.positionSec();
+            if (stream.completeReady && stream.hit &&
+                (stream.buffering || pos >= stream.segmentEndSec - 4)) {
+                reopenStream(stream, path.join(cacheDir, stream.hit.file), 0, true);
+            } else if (!stream.complete && pos >= stream.segmentEndSec - 1) {
+                maybeBufferReopen(stream);
+            }
+        }, 500);
         async function playAt(idx) {
             if (idx < 0 || idx >= queue.length) return;
             const token = ++playToken;
+            if (activeStream) {
+                activeStream.controller.cancel();
+                activeStream = null;
+            }
+            sharedFloorMs = 0;
             currentIdx = idx;
             let item = queue[idx];
             lastError = '';
@@ -176,22 +335,84 @@ mgu.run({
                     const file = path.join(cacheDir,
                         crypto.createHash('md5').update(cacheKey(cand)).digest('hex') +
                         (kind === 'lossy' ? '.mp3' : '.flac'));
+                    // Prefetch of another song yields the hotspot; the
+                    // same file is preempted inside sources.download.
+                    if (prefetchController && prefetchController.dest !== file)
+                        prefetchController.cancel();
+                    const controller = createController();
+                    controller.dest = file;
+                    const stream = {
+                        token, kind, cand, file, controller,
+                        ready: false, playing: false, complete: false,
+                        completeReady: false, reopened: false, buffering: false,
+                        prefixFailed: false, prefixPromise: null,
+                        bufferedBytes: 0, contiguousBytes: 0, total: 0,
+                        snapshotBytes: 0, segmentEndSec: 0, mode: '',
+                        source: '', info: null, hit: null, reopening: false,
+                        pauseWanted: false, lastReopenAt: 0,
+                    };
+                    activeStream = stream;
                     // Cover rides along with the download instead of after it.
                     const coverPromise = loadCover(cand, null).catch(() => null);
-                    const info = await sources.download(cand, file, (source, got, total) => {
-                        download = { title: cand.title, source, got, total };
-                    }, kind === 'lossy');
-                    download = null;
+                    let info;
+                    try {
+                        info = await sources.download(cand, file,
+                            (source, got, total, contiguous) => {
+                                stream.source = source;
+                                stream.bufferedBytes = Math.max(stream.bufferedBytes, got || 0);
+                                stream.contiguousBytes = Math.max(stream.contiguousBytes, contiguous || 0);
+                                if (total) stream.total = total;
+                                download = { title: cand.title, source,
+                                    got: stream.bufferedBytes, total: stream.total };
+                            }, kind === 'lossy', {
+                                streaming: true, controller,
+                                onReady: ready => {
+                                    stream.ready = true;
+                                    stream.prefixPromise = startPrefix(stream, ready);
+                                },
+                            });
+                    } catch (e) {
+                        if (activeStream === stream) activeStream = null;
+                        download = null;
+                        // A sounding prefix must not overlap the fallback.
+                        if (stream.playing && token === playToken)
+                            await player.stop(false).catch(() => {});
+                        throw e;
+                    }
+                    if (token !== playToken) throw new Error('已切歌');
+                    stream.complete = true;
+                    stream.info = info;
+                    // Prefix start may still be proving itself; wait for
+                    // its verdict before deciding whole-file vs reopen.
+                    if (stream.prefixPromise) await stream.prefixPromise;
                     if (token !== playToken) throw new Error('已切歌');
                     hit = cacheAdd(cand, file, info);
-                    say('已下载 ' + info.source + (kind === 'lossy' ? ' 有损 ' :
-                        ' FLAC ' + info.bits + 'bit/' + (info.rate / 1000) + 'kHz ') + mb(info.bytes));
-                    // Tag before first play so the cluster shows the cover,
-                    // but never let a slow cover hold the music hostage.
+                    stream.hit = hit;
+                    // Tag while the prefix plays (different file), so the
+                    // reopened complete file carries cover/tags; never let
+                    // a slow cover hold the reopen hostage.
                     const cover = await Promise.race([coverPromise,
                         new Promise(r => setTimeout(() => r(null), 2500))]);
                     try { await ensureTagged(cand, hit, cover); }
                     catch (e) { log.warn('[lossless] tag: ' + (e.message || e)); }
+                    if (token !== playToken) throw new Error('已切歌');
+                    stream.completeReady = true;
+                    download = null;
+                    if (stream.playing) {
+                        // Monitor reopens the complete file near the
+                        // segment end (or now, if already buffering).
+                        nowKind = kind;
+                        item.source = hit.source || cand.source;
+                        if (!stream.buffering) busy = '';
+                        setTimeout(() => {
+                            if (token === playToken)
+                                loadCover(cand, hit).catch(() => {});
+                        }, 1500);
+                        return;
+                    }
+                    if (activeStream === stream) activeStream = null;
+                    say('已下载 ' + info.source + (kind === 'lossy' ? ' 有损 ' :
+                        ' FLAC ' + info.bits + 'bit/' + (info.rate / 1000) + 'kHz ') + mb(info.bytes));
                 } else {
                     // Cached: never rewrite the file (retag streams ~25MB)
                     // while the player is starting on it - that IO race is
@@ -367,8 +588,15 @@ mgu.run({
             sharing = true;
             try {
                 const elapsed = await player.playerTime();
-                const progressMs = elapsed !== null && elapsed >= 0 ?
+                let progressMs = elapsed !== null && elapsed >= 0 ?
                     Math.round(elapsed) : Math.round(player.positionSec() * 1000);
+                if (activeStream && activeStream.playing && !activeStream.reopened &&
+                    activeStream.segmentEndSec > 0)
+                    progressMs = Math.min(progressMs,
+                        Math.round(activeStream.segmentEndSec * 1000));
+                // Segment reopen/seek must not make lyrics jump backwards.
+                progressMs = Math.max(progressMs, sharedFloorMs);
+                sharedFloorMs = progressMs;
                 fs.writeFileSync(SHARED + '.tmp', JSON.stringify({
                     source: 'online-lossless', id: cacheKey(now),
                     title: now.title || '', artist: now.artist || '',
@@ -394,7 +622,8 @@ mgu.run({
                     // prefetch IO competing with the player start is a
                     // still-clock failure. In-flight downloads cannot be
                     // cancelled, but no new one starts until playback is up.
-                    while (busy) await new Promise(r => setTimeout(r, 500));
+                    while (busy || activeStream)
+                        await new Promise(r => setTimeout(r, 500));
                     const idx = currentIdx + ahead;
                     const next = queue[idx];
                     if (!next || cacheFindAny(next)) continue;
@@ -408,20 +637,33 @@ mgu.run({
                         if (cacheFindAny(cand)) continue;
                         const base = path.join(cacheDir,
                             crypto.createHash('md5').update(cacheKey(cand)).digest('hex'));
+                        const controller = createController();
+                        prefetchController = controller;
                         try {
-                            const info = await sources.download(cand, base + '.flac', null);
+                            controller.dest = base + '.flac';
+                            const info = await sources.download(cand, base + '.flac', null,
+                                false, { background: true, controller });
                             cacheAdd(cand, base + '.flac', info);
-                        } catch (_) {
-                            const info = await sources.download(cand, base + '.mp3', null, true);
+                        } catch (e) {
+                            if (controller.cancelled || (e && e.code === 'CANCELLED')) throw e;
+                            controller.dest = base + '.mp3';
+                            const info = await sources.download(cand, base + '.mp3', null,
+                                true, { background: true, controller });
                             cacheAdd(cand, base + '.mp3', info);
+                        } finally {
+                            if (prefetchController === controller) prefetchController = null;
                         }
                         log.info('[lossless] prefetched ' + cand.title);
-                    } catch (e) { log.warn('[lossless] prefetch: ' + (e.message || e)); }
+                    } catch (e) {
+                        if (!(e && e.code === 'CANCELLED'))
+                            log.warn('[lossless] prefetch: ' + (e.message || e));
+                    }
                 }
             } finally { prefetching = false; }
         }
         player.onEnded = err => {
             clearShared();
+            sharedFloorMs = 0;
             if (err) say(err.message);
             if (currentIdx + 1 < queue.length) playAt(currentIdx + 1);
             else {
@@ -434,8 +676,20 @@ mgu.run({
             }
         };
         async function togglePlay() {
-            if (player.playing) await player.pause();
-            else if (player.paused) await player.resume();
+            if (player.playing) {
+                if (activeStream && activeStream.reopening)
+                    activeStream.pauseWanted = true;
+                await player.pause();
+            } else if (player.paused) {
+                const stream = activeStream;
+                if (stream && stream.buffering) {
+                    // Segment is at EOF: a PLAY button could restart it.
+                    // Just clear the pause bookkeeping; the monitor
+                    // reopens with a seek once buffered/complete.
+                    stream.pauseWanted = false;
+                    player.markResumed();
+                } else await player.resume();
+            }
             else if (queue.length) playAt(currentIdx >= 0 ? currentIdx : 0);
             updateButtons();
         }

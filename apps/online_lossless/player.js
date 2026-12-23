@@ -211,8 +211,12 @@ class Player {
             const now = await this.playerTime();
             samples.push(now);
             // elapsed is ms; a clock already at the end means the item ran
-            // through with no audio route, not that it is playing
-            if (now !== null && last !== null && now > last && now < endMs)
+            // through with no audio route, not that it is playing. After a
+            // seek-reopen the clock must also have reached the seek target,
+            // otherwise pre-seek samples would fake proof at position 0.
+            const seekMs = cur && cur.seekSec > 0 ? cur.seekSec * 1000 : 0;
+            if (now !== null && last !== null && now > last && now < endMs &&
+                now >= seekMs - 2500)
                 return { proof: true, elapsed: now, state, samples };
             elapsed = now;
             last = now;
@@ -238,7 +242,8 @@ class Player {
      * Play a cached FLAC file. Resolves once the player clock is seen moving
      * (or after a grace period without error); rejects with a Chinese reason.
      */
-    async play(file, durationSec) {
+    async play(file, durationSec, opts) {
+        opts = opts || {};
         if (this.uncertain) throw new Error('音频通道此前未确认，请重启应用');
         const gen = ++this.playGen;
         const stale = () => gen !== this.playGen;
@@ -263,7 +268,9 @@ class Player {
         await this.ensureIds();
         if (stale()) throw new Error('已切歌');
         this.current = { file, tmpFile: null, tmpDir: null,
-            startedAt: Date.now(), pausedAt: 0, pausedTotal: 0, durationSec: durationSec || 0 };
+            startedAt: Date.now(), pausedAt: 0, pausedTotal: 0, durationSec: durationSec || 0,
+            seekSec: opts.seekSec || 0, segmentEndSec: opts.segmentEndSec || 0,
+            onSegmentEnded: opts.onSegmentEnded || null, segmentNotified: false };
         // Connection order differs per channel in the reports: Overlay wants
         // playFile-then-connect, RideTube's Media channel connect-then-playFile.
         // First try late-connect with the file as cached; if the clock never
@@ -306,6 +313,24 @@ class Player {
             if (attempt.late) {
                 try { await this.link(); } catch (e) { this.log.warn('[lossless] link: ' + e.message); }
             }
+            if (opts.seekSec > 0.25) {
+                // Reopen-continue: seek before judging playback, so the
+                // song resumes where the prefix segment left off instead
+                // of restarting. A refused seek fails the attempt (the
+                // stripped retry gets its chance) rather than replaying
+                // from 0 and lying about the position.
+                let seeked;
+                try {
+                    seeked = await this.call(this.player, 'setTime',
+                        { newTimeElapsed: Math.round(opts.seekSec * 1000) });
+                } catch (e) { seeked = { error: e.message }; }
+                if (!playerOk(seeked)) {
+                    lastWhy = '续播定位失败（' +
+                        ((seeked && (seeked.EntError || seeked.error)) || '未知') + '）';
+                    this.log.warn('[lossless] ' + lastWhy);
+                    continue;
+                }
+            }
             const seen = await this.observe(this.current, gen);
             if (stale() || seen.superseded) throw new Error('已切歌');
             if (seen.proof) {
@@ -335,7 +360,29 @@ class Player {
         const cur = this.current;
         this.watchTimer = setInterval(async () => {
             if (!cur || this.current !== cur || cur.pausedAt) return;
+            const segElapsed = this.positionSec();
+            if (cur.segmentEndSec > 0 && !cur.segmentNotified &&
+                segElapsed >= cur.segmentEndSec - 0.2) {
+                // Prefix snapshot ran out while the download continues:
+                // that is buffering, not the end of the song. Never let
+                // it advance the queue.
+                cur.segmentNotified = true;
+                this.playerError = null;
+                if (cur.onSegmentEnded) {
+                    try { cur.onSegmentEnded(); } catch (_) {}
+                }
+                return;
+            }
             if (this.playerError) {
+                if (cur.segmentEndSec > 0 &&
+                    segElapsed >= cur.segmentEndSec - 2) {
+                    cur.segmentNotified = true;
+                    this.playerError = null;
+                    if (cur.onSegmentEnded) {
+                        try { cur.onSegmentEnded(); } catch (_) {}
+                    }
+                    return;
+                }
                 const cb = this.onEnded; await this.stop(false);
                 if (cb && this.current !== cur) cb(new Error('播放出错'));
                 return;
@@ -351,7 +398,18 @@ class Player {
     positionSec() {
         if (!this.current) return 0;
         const end = this.current.pausedAt || Date.now();
-        return Math.max(0, (end - this.current.startedAt - this.current.pausedTotal) / 1000);
+        const pos = Math.max(0,
+            (end - this.current.startedAt - this.current.pausedTotal) / 1000);
+        // A prefix segment cannot play past its buffered end; cap so
+        // lyrics/progress freeze while buffering instead of running ahead.
+        return this.current.segmentEndSec > 0 ?
+            Math.min(pos, this.current.segmentEndSec) : pos;
+    }
+    /** Resume bookkeeping without a PLAY button (segment already at EOF). */
+    markResumed() {
+        if (!this.current || !this.current.pausedAt) return;
+        this.current.pausedTotal += Date.now() - this.current.pausedAt;
+        this.current.pausedAt = 0;
     }
     get playing() { return !!this.current && !this.current.pausedAt; }
     get paused() { return !!this.current && !!this.current.pausedAt; }
